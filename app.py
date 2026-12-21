@@ -4,6 +4,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from math import isfinite
 import json
 import re
+from html import escape
 
 import pandas as pd  # Streamlit 自带依赖，无需额外安装。
 import streamlit as st
@@ -11,13 +12,14 @@ from ashare_data import get_etf_history, get_etf_quotes
 
 
 ETFS = (
-    ("512480", "半导体ETF国联安"),
-    ("515880", "通信ETF国泰"),
-    ("512010", "医药ETF易方达"),
-    ("159992", "创新药ETF银华"),
-    ("512170", "医疗ETF华宝"),
-    ("159516", "半导体设备ETF国泰"),
+    ("159526", "机器人嘉实"),
+    ("159583", "通信ETF富国"),
+    ("588170", "半导体华夏"),
+    ("159506", "创新药ETF富国"),
+    ("518850", "华夏ETF黄金"),
+    ("515450", "红利低波ETF"),
 )
+
 SERIES = ["近1月", "近3月", "实时"]
 BEIJING = timezone(timedelta(hours=8))
 
@@ -209,7 +211,7 @@ def trend_options(history, period, live_prices=None, today=None, etfs=ETFS):
             last = live_prices.get(code)
             values[today.isoformat()] = (last / base - 1) * 100 if last and base else None
         lines.append({
-            "name": f"{code} {name}", "type": "line", "showSymbol": False,
+            "name": name, "type": "line", "showSymbol": False,
             "connectNulls": False, "smooth": False,
             "lineStyle": {"width": 2.5},
             "emphasis": {"focus": "series"},
@@ -218,13 +220,13 @@ def trend_options(history, period, live_prices=None, today=None, etfs=ETFS):
     return {
         "color": ["#F2A023", "#3977D5", "#299D8F", "#9865C7", "#DA6678", "#8C755E",
                   "#27A5C4", "#B59521", "#6657AC", "#728E39", "#CF663A", "#64748B"],
-        "legend": {"type": "scroll", "top": 8, "left": "center", "itemGap": 20},
-        "tooltip": {"trigger": "axis", "valueFormatter": "%.2f%%"},
-        "grid": {"top": 90, "left": 65, "right": 25, "bottom": 50},
+        "legend": {"type": "scroll", "top": 8, "left": "center", "itemGap": 12, "textStyle": {"fontSize": 11}},
+        "tooltip": {"trigger": "axis", "confine": True, "valueFormatter": "%.2f%%"},
+        "grid": {"top": 65, "left": 8, "right": 18, "bottom": 22, "containLabel": True},
         "xAxis": {"type": "category", "data": dates, "boundaryGap": False,
-                  "axisLabel": {"hideOverlap": True}, "axisTick": {"show": False}},
+                  "axisLabel": {"hideOverlap": True, "fontSize": 10}, "axisTick": {"show": False}},
         "yAxis": {"type": "value", "name": "累计涨跌幅（%）",
-                  "axisLabel": {"formatter": "{value}%"},
+                  "axisLabel": {"formatter": "%.2f%%", "fontSize": 10},
                   "splitLine": {"lineStyle": {"type": "dashed", "color": "#E5E7EB"}}},
         "series": lines,
     }
@@ -261,93 +263,135 @@ def is_trading_time(now):
     )
 
 
-@st.cache_data(ttl=30, show_spinner=False)
+@st.cache_data(ttl=10, show_spinner=False)
 def load_realtime(codes, today):
-    results = dict.fromkeys(codes)
-    prices = dict.fromkeys(codes)
-    errors = []
+    """全天读取最近报价；按报价自身日期找昨收，周末也不会错误算成0。"""
+    values, errors = {}, []
     try:
         quotes = get_etf_quotes(list(codes)) or []
     except Exception as exc:
-        return results, [f"{code} 实时：{exc}" for code in codes], prices, None
-    by_code = {}
-    for quote in quotes:
-        if quote is not None:
-            code = getattr(quote, "code", None)
-            if not code:
-                symbol = str(getattr(quote, "symbol", ""))
-                code = symbol.removeprefix("sh").removeprefix("sz").split(".")[0]
-            by_code[code] = quote
+        quotes = []
+        errors.append(f"行情请求失败：{exc}")
+    by_code = {q.code: q for q in quotes if q is not None}
+    now = market_now()
     for code in codes:
         try:
-            quote = by_code.get(code)
-            if quote is None or getattr(quote, "error", None):
-                raise ValueError(getattr(quote, "error", None) or "未返回行情")
-            last = positive_price(quote.last)
-            if last is None:
-                raise ValueError("当前价无效")
-            prev = previous_close(quote, code, today)
-            # 实时涨跌幅计算逻辑：基于当前价与昨收价，不使用预测或源端涨幅。
-            results[code] = (last / prev - 1) * 100
-            prices[code] = last
+            q = by_code.get(code)
+            stamp = getattr(q, "timestamp", None)
+            if isinstance(stamp, datetime):
+                stamp = stamp.astimezone(BEIJING) if stamp.tzinfo else stamp.replace(tzinfo=BEIJING)
+            else:
+                raise ValueError("报价缺少交易时间")
+            if stamp > now or stamp.weekday() >= 5 or stamp.time() < time(9, 30):
+                raise ValueError("报价尚非有效交易报价")
+            last = positive_price(q.last)
+            if last is None or getattr(q, "error", None):
+                raise ValueError("报价不可用")
+            # 昨收价获取逻辑：优先报价自带字段，缺失则找报价日期之前的日线。
+            prev = previous_close(q, code, stamp.date())
+            # 实时涨跌幅计算逻辑：最新成交价 / 对应交易日昨收 - 1。
+            values[code] = {"pct": (last / prev - 1) * 100, "price": last,
+                            "stamp": stamp.isoformat(), "source": "行情"}
         except Exception as exc:
-            errors.append(f"{code} 实时：{exc}")
-    return results, errors, prices, market_now().strftime("%H:%M:%S")
+            errors.append(f"{code}：{exc}")
+    return values, errors
 
 
-@st.fragment(run_every=30)
+def historical_snapshot(points, now):
+    # 无报价时使用最近已完成交易日，不能把盘中临时日线冒充收盘。
+    completed = [(day, close) for day, close in points if close and
+                 (day < now.date().isoformat() or
+                  (day == now.date().isoformat() and now.time() >= time(15))) ]
+    if len(completed) < 2:
+        return None
+    (prev_day, prev), (day, last) = completed[-2:]
+    return {"pct": (last / prev - 1) * 100, "price": last,
+            "stamp": day + "T15:00:00+08:00", "source": "日线"}
+
+
+def choose_snapshot(quote, saved, history, now):
+    candidates = [x for x in (quote, saved, historical_snapshot(history, now)) if x]
+    # 相同时间优先真实报价，其次会话保留值。
+    return max(candidates, key=lambda x: x["stamp"]) if candidates else None
+
+
+def table_html(etfs, history, snapshots):
+    def cell(value):
+        if value is None:
+            return '<td>暂无数据</td>'
+        color = 'up' if value > 0 else 'down' if value < 0 else ''
+        return f'<td class="{color}">{value:+.2f}%</td>'
+    rows = []
+    for code, name in etfs:
+        snap = snapshots.get(code)
+        stamp = datetime.fromisoformat(snap['stamp']).strftime('%m-%d %H:%M') if snap else '获取失败'
+        rows.append('<tr><th>' + escape(name) + '<small>' + code + '</small></th>' +
+                    cell(history[code]['近1月']) + cell(history[code]['近3月']) +
+                    cell(snap['pct'] if snap else None).replace('</td>',
+                    '<small>' + stamp + (' · 日线' if snap and snap['source'] == '日线' else '') + '</small></td>') + '</tr>')
+    return '<table class="etf-table"><thead><tr><th>ETF</th><th>近1月</th><th>近3月</th><th>最新涨幅</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table>'
+
+
+@st.fragment(run_every=10)
 def render_dashboard(etfs=ETFS):
-    # 原生局部自动重跑，不使用 sleep 阻塞页面；每轮重新判断交易时段。
-    # 非交易时段仍检查时钟，以便开盘自动恢复，但不会调用实时行情接口。
     if not etfs:
-        st.info("尚未选择ETF。请在左上角展开侧边栏，添加或勾选需要对比的ETF。")
+        st.info("请展开左上角侧边栏，添加或勾选ETF。")
         return
-    st.button("手动刷新")  # 点击即触发 Streamlit 重跑，不强制清除缓存。
-    today = market_now().date()
-    live_prices, fetched_at = None, None
-    with st.spinner("正在获取ETF数据…"):
-        history, errors = load_history(today, etfs)
-        codes = tuple(code for code, _ in etfs)
-        realtime = dict.fromkeys(codes)
-        if is_trading_time(market_now()):
-            realtime, quote_errors, live_prices, fetched_at = load_realtime(codes, today)
-            errors = errors + quote_errors
-    # 时间判断在缓存外；请求若跨过午休/收盘边界，也不展示缓存的盘后实时值。
-    active = is_trading_time(market_now())
-    if not active:
-        realtime = dict.fromkeys(codes)
-        live_prices = None
-        st.caption("当前为非交易时段，实时列显示 —（午休、盘前、盘后及周末）。")
-    else:
-        st.caption(f"交易时段 · 每30秒自动刷新 · 行情获取时间：{fetched_at or '获取失败'}")
-    st.caption(f"页面检查时间（北京）：{market_now():%Y-%m-%d %H:%M:%S}")
-    rows = [
-        {"ETF名称": name, "代码": code, "近1月": history[code]["近1月"],
-         "近3月": history[code]["近3月"], "实时": realtime[code]}
-        for code, name in etfs
-    ]
-    frame = pd.DataFrame(rows)
+    now = market_now()
+    with st.spinner("正在获取行情…"):
+        history, errors = load_history(now.date(), etfs)
+        quotes, quote_errors = load_realtime(tuple(c for c, _ in etfs), now.date())
+    saved = st.session_state.setdefault("last_quotes", {})
+    snapshots = {}
+    for code, _ in etfs:
+        snapshots[code] = choose_snapshot(quotes.get(code), saved.get(code),
+                                          history[code]['日线'].get('近3月', []), now)
+        if snapshots[code]:
+            saved[code] = snapshots[code]
+    active = is_trading_time(now)
+    st.caption(f"{'交易中' if active else '最近交易行情'} · 每10秒检查 · 北京时间 {now:%H:%M:%S}")
     st.subheader("业绩走势")
-    period = st.radio("对比区间", ["近1月", "近3月"], index=1, horizontal=True)
-    st.caption("以每只ETF历史区间首日收盘价为基准（0%），交易时段用最新价更新今天的累计收益点；缺失日期留空。")
-    st.echarts_chart(trend_options(history, period, live_prices, today, etfs), height=460)
-    table = frame.rename(columns={label: f"{label}(%)" for label in SERIES})
-    for label in SERIES:
-        table[f"{label}(%)"] = table[f"{label}(%)"].map(
-            lambda value: "—" if pd.isna(value) else f"{value:.2f}"
-        )
-    st.dataframe(table, hide_index=True)
+    chart = st.empty()
+    period = st.radio("对比区间", ["近1月", "近3月"], index=0, horizontal=True,
+                      label_visibility="collapsed", key="period")
+    live = {c: x['price'] for c, x in snapshots.items() if x and
+            x['stamp'][:10] == now.date().isoformat()}
+    with chart.container():
+        st.echarts_chart(trend_options(history, period, live or None, now.date(), etfs), height=350)
+    st.subheader("区间表现")
+    st.html(table_html(etfs, history, snapshots))
+    st.caption("最新涨幅按昨收计算；休市保留最近交易值，时间见表格。免费行情可能延迟。")
+    st.button("刷新行情")
+    missing = [c for c, x in snapshots.items() if not x]
+    if missing:
+        errors += ["暂无可用行情：" + "、".join(missing)] + quote_errors
+    stale = [c for c, x in snapshots.items() if x and c not in quotes]
+    if stale:
+        st.caption("报价暂不可用，保留最近数据：" + "、".join(stale))
     if errors:
-        st.warning("部分数据获取失败：\n\n" + "\n\n".join(errors))
+        st.warning("；".join(errors))
 
 
 def main():
-    st.set_page_config(page_title="ETF自选对比", page_icon="📈", layout="wide")
+    st.set_page_config(page_title="ETF自选对比", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
+    st.html("""<style>
+    html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"] {overflow-x:hidden;max-width:100%;}
+    [data-testid="stMainBlockContainer"] {max-width:1100px;padding-top:2rem;}
+    .etf-table {width:100%;table-layout:fixed;border-collapse:collapse;font-size:15px;}
+    .etf-table th,.etf-table td {padding:14px 5px;text-align:right;border-bottom:1px solid #e8edf3;overflow-wrap:anywhere;}
+    .etf-table th:first-child {width:31%;text-align:left;}
+    .etf-table thead {color:#8892a0;}
+    .etf-table small {display:block;font-size:10px;color:#8892a0;font-weight:normal;margin-top:4px;}
+    .etf-table .up {color:#e84057;} .etf-table .down {color:#009b87;}
+    @media(max-width:600px) {
+      [data-testid="stMainBlockContainer"] {padding:1rem .7rem;}
+      .etf-table {font-size:12px;} .etf-table th,.etf-table td {padding:12px 3px;}
+      .etf-table small {font-size:9px;} h1 {font-size:1.6rem!important;} h3 {font-size:1.25rem!important;}
+    }
+    </style>""")
     if "pending_visible" in st.session_state:
         st.session_state.etf_visible = st.session_state.pop("pending_visible")
     st.title("ETF自选对比")
-    st.caption("实时涨跌幅基于当前价与昨收价计算，非预测值。节假日实时列可能为0，以实际行情为准。")
-    st.caption("按北京时间判断交易时段。页面打开期间每30秒自动检查并更新行情；免费行情可能有延迟。历史区间收益缓存3600秒。")
     etfs = manage_etfs()
     render_dashboard(etfs)
 
