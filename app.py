@@ -20,7 +20,8 @@ ETFS = (
     ("515450", "红利低波ETF"),
 )
 
-SERIES = ["近1月", "近3月", "实时"]
+COLORS = ["#2878E8", "#08A6A6", "#9363D7", "#E3A22F", "#E76B86", "#637994",
+          "#27A5C4", "#B59521", "#6657AC", "#728E39", "#CF663A", "#64748B"]
 BEIJING = timezone(timedelta(hours=8))
 
 
@@ -218,14 +219,14 @@ def trend_options(history, period, live_prices=None, today=None, etfs=ETFS):
             "data": [values.get(day) for day in dates],
         })
     return {
-        "color": ["#F2A023", "#3977D5", "#299D8F", "#9865C7", "#DA6678", "#8C755E",
-                  "#27A5C4", "#B59521", "#6657AC", "#728E39", "#CF663A", "#64748B"],
-        "legend": {"type": "scroll", "top": 8, "left": "center", "itemGap": 12, "textStyle": {"fontSize": 11}},
+        "animation": False,
+        "color": COLORS,
+        "legend": {"show": False},
         "tooltip": {"trigger": "axis", "confine": True, "valueFormatter": "%.2f%%"},
-        "grid": {"top": 65, "left": 8, "right": 18, "bottom": 22, "containLabel": True},
+        "grid": {"top": 20, "left": 8, "right": 18, "bottom": 22, "containLabel": True},
         "xAxis": {"type": "category", "data": dates, "boundaryGap": False,
                   "axisLabel": {"hideOverlap": True, "fontSize": 10}, "axisTick": {"show": False}},
-        "yAxis": {"type": "value", "name": "累计涨跌幅（%）",
+        "yAxis": {"type": "value", "name": "",
                   "axisLabel": {"formatter": "%.2f%%", "fontSize": 10},
                   "splitLine": {"lineStyle": {"type": "dashed", "color": "#E5E7EB"}}},
         "series": lines,
@@ -263,7 +264,7 @@ def is_trading_time(now):
     )
 
 
-@st.cache_data(ttl=10, show_spinner=False)
+@st.cache_data(ttl=3, show_spinner=False)
 def load_realtime(codes, today):
     """全天读取最近报价；按报价自身日期找昨收，周末也不会错误算成0。"""
     values, errors = {}, []
@@ -322,25 +323,41 @@ def table_html(etfs, history, snapshots):
         color = 'up' if value > 0 else 'down' if value < 0 else ''
         return f'<td class="{color}">{value:+.2f}%</td>'
     rows = []
-    for code, name in etfs:
+    for i, (code, name) in enumerate(etfs):
         snap = snapshots.get(code)
-        stamp = datetime.fromisoformat(snap['stamp']).strftime('%m-%d %H:%M') if snap else '获取失败'
-        rows.append('<tr><th>' + escape(name) + '<small>' + code + '</small></th>' +
+        stamp = datetime.fromisoformat(snap['stamp']).strftime('%m-%d %H:%M:%S') if snap else '获取失败'
+        rows.append('<tr><th><span class="fund-dot" style="background:' + COLORS[i % len(COLORS)] + '"></span>' + escape(name) + '<small>' + code + '</small></th>' +
                     cell(history[code]['近1月']) + cell(history[code]['近3月']) +
                     cell(snap['pct'] if snap else None).replace('</td>',
                     '<small>' + stamp + (' · 日线' if snap and snap['source'] == '日线' else '') + '</small></td>') + '</tr>')
     return '<table class="etf-table"><thead><tr><th>ETF</th><th>近1月</th><th>近3月</th><th>最新涨幅</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table>'
 
 
-@st.fragment(run_every=10)
+@st.cache_data(ttl=60, show_spinner=False)
+def load_closed_quotes(codes, today):
+    return load_realtime(codes, today)
+
+
+def quote_time_label(snapshots):
+    stamps = [datetime.fromisoformat(x['stamp']) for x in snapshots.values() if x]
+    if not stamps:
+        return "等待行情"
+    oldest, newest = min(stamps), max(stamps)
+    if oldest == newest:
+        return oldest.strftime("%m-%d %H:%M:%S")
+    return oldest.strftime("%m-%d %H:%M:%S") + " ～ " + newest.strftime("%m-%d %H:%M:%S")
+
+
+@st.fragment(run_every=3)
 def render_dashboard(etfs=ETFS):
     if not etfs:
         st.info("请展开左上角侧边栏，添加或勾选ETF。")
         return
     now = market_now()
-    with st.spinner("正在获取行情…"):
-        history, errors = load_history(now.date(), etfs)
-        quotes, quote_errors = load_realtime(tuple(c for c, _ in etfs), now.date())
+    active = is_trading_time(now)
+    history, errors = load_history(now.date(), etfs)
+    codes = tuple(c for c, _ in etfs)
+    quotes, quote_errors = (load_realtime if active else load_closed_quotes)(codes, now.date())
     saved = st.session_state.setdefault("last_quotes", {})
     snapshots = {}
     for code, _ in etfs:
@@ -348,20 +365,29 @@ def render_dashboard(etfs=ETFS):
                                           history[code]['日线'].get('近3月', []), now)
         if snapshots[code]:
             saved[code] = snapshots[code]
-    active = is_trading_time(now)
-    st.caption(f"{'交易中' if active else '最近交易行情'} · 每10秒检查 · 北京时间 {now:%H:%M:%S}")
-    st.subheader("业绩走势")
-    chart = st.empty()
-    period = st.radio("对比区间", ["近1月", "近3月"], index=0, horizontal=True,
-                      label_visibility="collapsed", key="period")
-    live = {c: x['price'] for c, x in snapshots.items() if x and
-            x['stamp'][:10] == now.date().isoformat()}
-    with chart.container():
-        st.echarts_chart(trend_options(history, period, live or None, now.date(), etfs), height=350)
-    st.subheader("区间表现")
-    st.html(table_html(etfs, history, snapshots))
-    st.caption("最新涨幅按昨收计算；休市保留最近交易值，时间见表格。免费行情可能延迟。")
-    st.button("刷新行情")
+    status = "交易中 · 3秒刷新" if active else "休市 · 保留最近行情"
+    st.html('<div class="market-status"><span class="status-pill">' + status +
+            '</span><span>行情时间（北京） ' + quote_time_label(snapshots) + '</span></div>')
+    with st.container(border=True, key="performance"):
+        st.html('<div class="section-heading">业绩走势<span>区间累计涨跌幅</span></div>')
+        legend = ''.join('<span><i style="background:' + COLORS[i % len(COLORS)] +
+                         '"></i>' + escape(n) + '</span>' for i, (c,n) in enumerate(etfs))
+        st.html('<div class="fund-legend">' + legend + '</div>')
+        chart = st.empty()
+        period = st.radio("对比区间", ["近1月", "近3月"], index=0, horizontal=True,
+                          label_visibility="collapsed", key="period")
+        live = {c: x['price'] for c, x in snapshots.items() if x and
+                x['stamp'][:10] == now.date().isoformat()}
+        with chart.container():
+            st.echarts_chart(trend_options(history, period, live or None, now.date(), etfs), height=285)
+    with st.container(border=True, key="returns"):
+        st.html('<div class="section-heading">区间表现<span>涨跌幅 · %</span></div>')
+        st.html(table_html(etfs, history, snapshots))
+    st.caption("按昨收计算最新涨幅 · 免费行情存在延迟，刷新频率不代表行情零延迟。")
+    if st.button("刷新行情", key="refresh_quotes"):
+        load_realtime.clear()
+        load_closed_quotes.clear()
+        st.rerun(scope="fragment")
     missing = [c for c, x in snapshots.items() if not x]
     if missing:
         errors += ["暂无可用行情：" + "、".join(missing)] + quote_errors
@@ -376,22 +402,46 @@ def main():
     st.set_page_config(page_title="ETF自选对比", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
     st.html("""<style>
     html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"] {overflow-x:hidden;max-width:100%;}
-    [data-testid="stMainBlockContainer"] {max-width:1100px;padding-top:2rem;}
-    .etf-table {width:100%;table-layout:fixed;border-collapse:collapse;font-size:15px;}
-    .etf-table th,.etf-table td {padding:14px 5px;text-align:right;border-bottom:1px solid #e8edf3;overflow-wrap:anywhere;}
-    .etf-table th:first-child {width:31%;text-align:left;}
-    .etf-table thead {color:#8892a0;}
-    .etf-table small {display:block;font-size:10px;color:#8892a0;font-weight:normal;margin-top:4px;}
-    .etf-table .up {color:#e84057;} .etf-table .down {color:#009b87;}
+    [data-testid="stAppViewContainer"] {background:#f4f6fa;}
+    [data-testid="stMainBlockContainer"] {max-width:1000px;padding:2.5rem 1.2rem 1rem;}
+    [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] {gap:.55rem;}
+    .st-key-performance,.st-key-returns {background:#fff;border-radius:18px!important;border:1px solid #e8edf5!important;box-shadow:0 3px 14px #24395206;padding:16px!important;}
+    .app-heading {font-size:26px;font-weight:750;letter-spacing:-.6px;color:#172a46;margin:0;}
+    .app-heading span {font-size:11px;letter-spacing:1.5px;color:#8796aa;margin-left:12px;font-weight:500;}
+    .section-heading {font-size:18px;font-weight:700;color:#233852;display:flex;align-items:center;justify-content:space-between;}
+    .section-heading span {font-size:11px;font-weight:400;color:#8a96a8;}
+    .market-status {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;color:#7b899d;font-size:10px;padding:0 0 3px;}
+    .status-pill {background:#e8f3f1;color:#238879;border-radius:20px;padding:4px 9px;font-weight:600;}
+    .fund-legend {display:flex;flex-wrap:wrap;gap:7px 14px;font-size:11px;color:#67788d;padding-top:4px;}
+    .fund-legend span {display:flex;align-items:center;gap:5px;overflow-wrap:anywhere;}
+    .fund-legend i {width:12px;height:3px;border-radius:3px;flex-shrink:0;}
+    .fund-dot {display:inline-block;width:5px;height:5px;border-radius:50%;margin:0 5px 2px 0;}
+    .etf-table {width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;color:#233852;}
+    .etf-table th,.etf-table td {padding:10px 4px;text-align:right;border-bottom:1px solid #f0f3f7;overflow-wrap:anywhere;}
+    .etf-table th:first-child {width:31%;text-align:left;font-weight:600;}
+    .etf-table tbody tr:last-child>* {border-bottom:0;}
+    .etf-table thead {color:#8b97a8;font-size:11px;}
+    .etf-table thead th {font-weight:500;}
+    .etf-table small {display:block;font-size:9px;color:#939eae;font-weight:normal;margin-top:3px;}
+    .etf-table .up {color:#df4560;font-weight:650;} .etf-table .down {color:#059a87;font-weight:650;}
+    .st-key-performance [role="radiogroup"] {gap:6px;}
+    .st-key-performance [role="radiogroup"] label {padding:6px 16px;border-radius:18px;background:#f4f6fa;margin:0;}
+    .st-key-performance [role="radiogroup"] label:has(input:checked) {background:#e9f2ff;color:#2878e8;}
+    .st-key-performance [role="radiogroup"] label>div:first-child {display:none;}
+    [data-testid="stCaptionContainer"] p {font-size:10px;line-height:1.4;}
     @media(max-width:600px) {
-      [data-testid="stMainBlockContainer"] {padding:1rem .7rem;}
-      .etf-table {font-size:12px;} .etf-table th,.etf-table td {padding:12px 3px;}
-      .etf-table small {font-size:9px;} h1 {font-size:1.6rem!important;} h3 {font-size:1.25rem!important;}
+      [data-testid="stMainBlockContainer"] {padding:2.4rem .65rem .8rem;}
+      .st-key-performance,.st-key-returns {padding:12px 9px!important;border-radius:14px!important;}
+      .app-heading {font-size:23px;} .app-heading span {font-size:9px;}
+      .section-heading {font-size:16px;} .fund-legend {font-size:10px;gap:6px 10px;}
+      .etf-table {font-size:11px;} .etf-table th,.etf-table td {padding:9px 2px;}
+      .etf-table small {font-size:8px;} .etf-table thead {font-size:10px;}
+      .market-status {font-size:9px;}
     }
     </style>""")
     if "pending_visible" in st.session_state:
         st.session_state.etf_visible = st.session_state.pop("pending_visible")
-    st.title("ETF自选对比")
+    st.html('<div class="app-heading">ETF自选对比<span>MARKET WATCH</span></div>')
     etfs = manage_etfs()
     render_dashboard(etfs)
 

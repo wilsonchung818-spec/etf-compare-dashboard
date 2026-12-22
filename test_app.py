@@ -41,7 +41,7 @@ class Checks(unittest.TestCase):
             self.assertFalse(at.exception)
             self.assertEqual(at.radio[0].value,'近1月')
             self.assertEqual(chart.call_args.args[0]['yAxis']['axisLabel']['formatter'],'%.2f%%')
-            self.assertTrue(any(m.HasField('auto_rerun') and m.auto_rerun.interval==10 for m in at._last_run_msgs))
+            self.assertTrue(any(m.HasField('auto_rerun') and m.auto_rerun.interval==3 for m in at._last_run_msgs))
             at.radio[0].set_value('近3月').run()
             self.assertEqual(len(chart.call_args.args[0]['xAxis']['data']),61)
             at.text_input(key='new_etf_code').set_value('510300')
@@ -59,6 +59,13 @@ class Checks(unittest.TestCase):
             self.assertEqual(fresh.session_state['etf_items'],at.session_state['etf_items'])
             at.multiselect(key='etf_visible').set_value([]).run()
             self.assertTrue(at.info)
+    def test_source_timestamp_label(self):
+        snap={'pct':1,'price':101,'stamp':'2026-12-21T11:30:02+08:00','source':'行情'}
+        self.assertEqual(app.quote_time_label({'a':snap}), '12-21 11:30:02')
+        self.assertEqual(app.quote_time_label({}), '等待行情')
+        html=app.table_html((('a','测试'),),{'a':{'近1月':1,'近3月':2}},{'a':snap})
+        self.assertIn('11:30:02',html)
+
     def test_html_escaping(self):
         h={'510300':{'近1月':1,'近3月':-2}}
         html=app.table_html((('510300','<script>'),),h,{})
