@@ -10,7 +10,15 @@ NOW=datetime(2026,12,21,12,tzinfo=app.BEIJING)
 def bars(*args):
     return [NS(timestamp=NOW-timedelta(days=100-i),close=100+i) for i in range(100)]
 class Checks(unittest.TestCase):
-    def setUp(self):app.st.cache_data.clear()
+    def setUp(self):
+        app.st.cache_data.clear()
+        self.catalog_patch=patch.object(app,'load_catalog',return_value=({**dict(app.ETFS),'510300':'沪深300ETF'},None))
+        self.catalog_patch.start()
+        self.addCleanup(self.catalog_patch.stop)
+        self.names_patch=patch.object(app,'directory',return_value=dict(app.ETFS))
+        self.lookup_patch=patch.object(app,'lookup',return_value=({'name':'沪深300ETF','funds':[]},None))
+        self.names_patch.start();self.lookup_patch.start()
+        self.addCleanup(self.names_patch.stop);self.addCleanup(self.lookup_patch.stop)
     def test_defaults(self):
         self.assertEqual([c for c,n in app.ETFS],['159526','159583','588170','159506','518850','515450'])
     def test_lunch_weekend_and_previous_close(self):
@@ -44,15 +52,14 @@ class Checks(unittest.TestCase):
             self.assertTrue(any(m.HasField('auto_rerun') and m.auto_rerun.interval==3 for m in at._last_run_msgs))
             at.radio[0].set_value('近3月').run()
             self.assertEqual(len(chart.call_args.args[0]['xAxis']['data']),61)
-            at.text_input(key='new_etf_code').set_value('510300')
-            at.text_input(key='new_etf_name').set_value('<img src=x>')
+            at.selectbox(key='etf_search').select('510300').run()
             at.button(key='add_etf_submit').click().run()
             self.assertFalse(at.exception)
             self.assertEqual(len(at.session_state['etf_items']),7)
-            at.selectbox[0].select('159526').run()
-            at.button(key='remove_etf').click().run()
+            at.multiselect(key='etf_visible').set_value(['510300']).run()
             self.assertFalse(at.exception)
-            self.assertNotIn('159526',dict(at.session_state['etf_items']))
+            self.assertEqual(at.session_state['etf_visible'],['510300'])
+            self.assertFalse(any(b.label == '移除' for b in at.button))
             fresh=AppTest.from_string('import app;app.main()')
             fresh.query_params['watchlist']=at.query_params['watchlist']
             fresh.run(timeout=30)
@@ -65,6 +72,24 @@ class Checks(unittest.TestCase):
         self.assertEqual(app.quote_time_label({}), '等待行情')
         html=app.table_html((('a','测试'),),{'a':{'近1月':1,'近3月':2}},{'a':snap})
         self.assertIn('11:30:02',html)
+
+    def test_fund_selection_restore(self):
+        with patch.object(app,'get_etf_history',side_effect=bars),patch.object(app,'get_etf_quotes',return_value=[]):
+            at=AppTest.from_string('import app;app.main()').run(timeout=30)
+            self.assertEqual(at.selectbox(key='fund_choice_159526').value,'024620')
+            at.selectbox(key='fund_choice_159526').select('024619').run()
+            at.button(key='add_etf_submit').click().run()
+            self.assertFalse(at.exception)
+            fresh=AppTest.from_string('import app;app.main()')
+            fresh.query_params['watchlist']=at.query_params['watchlist']
+            fresh.run(timeout=30)
+            self.assertEqual(fresh.selectbox(key='fund_choice_159526').value,'024619')
+            self.assertEqual(fresh.session_state['etf_funds']['159526'],'024619')
+
+    def test_strict_identity_matching(self):
+        from fund_metadata import normalize
+        self.assertEqual(normalize('嘉实中证机器人交易型开放式指数证券投资基金发起式联接基金'),'嘉实中证机器人ETF')
+        self.assertNotEqual(normalize('天弘中证机器人ETF联接'),normalize('嘉实中证机器人ETF'))
 
     def test_html_escaping(self):
         h={'510300':{'近1月':1,'近3月':-2}}

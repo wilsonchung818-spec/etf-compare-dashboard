@@ -1,0 +1,96 @@
+{
+  "159526": {
+    "name": "嘉实中证机器人ETF",
+    "funds": [
+      {
+        "code": "024619",
+        "name": "嘉实中证机器人ETF发起联接A"
+      },
+      {
+        "code": "024620",
+        "name": "嘉实中证机器人ETF发起联接C"
+      }
+    ],
+    "source": "https://money.finance.sina.com.cn/fund/go.php/vAkFundInfo_JJGKXX/q/4668496.phtml",
+    "checked": "2026-12-22"
+  },
+  "159583": {
+    "name": "富国中证通信设备主题ETF",
+    "funds": [
+      {
+        "code": "021933",
+        "name": "富国中证通信设备主题ETF发起式联接A"
+      },
+      {
+        "code": "021934",
+        "name": "富国中证通信设备主题ETF发起式联接C"
+      }
+    ],
+    "source": "https://wap.fullgoal.com.cn/fundDetail/021934/index.html",
+    "checked": "2026-12-22"
+  },
+  "588170": {
+    "name": "华夏上证科创板半导体材料设备主题ETF",
+    "funds": [
+      {
+        "code": "024417",
+        "name": "华夏上证科创板半导体材料设备主题ETF发起式联接A"
+      },
+      {
+        "code": "024418",
+        "name": "华夏上证科创板半导体材料设备主题ETF发起式联接C"
+      }
+    ],
+    "source": "https://www.chinaamc.com/upload/resources/file/2026/03/31/eb5cbd96d8ff409d8c8fc7f3482df088.pdf",
+    "checked": "2026-12-22"
+  },
+  "159506": {
+    "name": "富国恒生港股通创新药及医疗保健ETF",
+    "funds": [
+      {
+        "code": "020110",
+        "name": "富国恒生港股通创新药及医疗保健ETF发起式联接A"
+      },
+      {
+        "code": "020111",
+        "name": "富国恒生港股通创新药及医疗保健ETF发起式联接C"
+      }
+    ],
+    "source": "https://www.fullgoal.com.cn/fundDetail/020111/index.html",
+    "checked": "2026-12-22"
+  },
+  "518850": {
+    "name": "华夏黄金ETF",
+    "funds": [
+      {
+        "code": "008701",
+        "name": "华夏黄金ETF联接A"
+      },
+      {
+        "code": "008702",
+        "name": "华夏黄金ETF联接C"
+      }
+    ],
+    "source": "https://static.cninfo.com.cn/finalpage/2021-10-26/1211381683.PDF",
+    "checked": "2026-12-22"
+  },
+  "515450": {
+    "name": "南方标普中国A股大盘红利低波50ETF",
+    "funds": [
+      {
+        "code": "008163",
+        "name": "南方标普红利低波50ETF联接A"
+      },
+      {
+        "code": "008164",
+        "name": "南方标普红利低波50ETF联接C"
+      },
+      {
+        "code": "021056",
+        "name": "南方标普红利低波50ETF联接I"
+      }
+    ],
+    "source": "https://dataclouds.cninfo.com.cn/sjother2/fund/2026/20261027/16ece0902d318d7a1e4cef82a4c058f6.pdf",
+    "checked": "2026-12-22"
+  }
+}

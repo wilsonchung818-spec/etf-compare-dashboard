@@ -5,10 +5,12 @@ from math import isfinite
 import json
 import re
 from html import escape
+from pathlib import Path
+from fund_metadata import directory, lookup
 
 import pandas as pd  # Streamlit 自带依赖，无需额外安装。
 import streamlit as st
-from ashare_data import get_etf_history, get_etf_quotes
+from ashare_data import get_etf_history, get_etf_quotes, get_etf_catalog
 
 
 ETFS = (
@@ -64,57 +66,126 @@ def parse_watchlist(raw):
 
 def save_watchlist():
     st.query_params["watchlist"] = json.dumps(
-        {"items": st.session_state.etf_items, "visible": st.session_state.etf_visible},
+        {"items": st.session_state.etf_items, "visible": st.session_state.etf_visible, "funds": st.session_state.get("etf_funds", {})},
         ensure_ascii=False, separators=(",", ":"),
     )
 
 
+def fund_metadata():
+    path = Path(__file__).with_name("etf_funds.json")
+    base = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    return {**st.session_state.get("extra_fund_metadata", {}), **base}
+
+
+@st.cache_data(ttl=86400, show_spinner=False)
+def load_catalog():
+    try:
+        catalog = get_etf_catalog()
+        if not catalog:
+            raise ValueError("目录为空")
+        return catalog, None
+    except Exception as exc:
+        path = Path(__file__).with_name("etf_catalog.json")
+        fallback = json.loads(path.read_text(encoding="utf-8")) if path.exists() else dict(ETFS)
+        return fallback, f"在线ETF目录暂不可用，使用已保存目录：{exc}"
+
+
+def fund_options(code):
+    return fund_metadata().get(code, {}).get("funds", [])
+
+
+def default_fund(code):
+    options = fund_options(code)
+    return next((x["code"] for x in options if x["name"].endswith("C")), options[0]["code"] if options else "")
+
+
+def selected_fund(code):
+    choice = st.session_state.get("etf_funds", {}).get(code, default_fund(code))
+    return next((x for x in fund_options(code) if x["code"] == choice), None)
+
+
+def watchlist_label(code, name):
+    fund = selected_fund(code)
+    return f"{name} {code}" + (f"（{fund['name']} {fund['code']}）" if fund else "")
+
+
 def manage_etfs():
+    catalog, catalog_error = load_catalog()
+    metadata = fund_metadata()
+    public_names = directory()
+    catalog = {c: public_names.get(c,n) for c,n in catalog.items()}
+    catalog = {**dict(ETFS), **catalog, **{c: data["name"] for c, data in metadata.items()}}
     if "etf_items" not in st.session_state:
         try:
             raw = st.query_params.get("watchlist")
             items, visible = parse_watchlist(raw) if raw is not None else (list(ETFS), [c for c, _ in ETFS])
-        except (ValueError, TypeError) as exc:
-            st.warning(f"无法读取网址中的自选配置：{exc}，已显示初始列表。")
+        except (ValueError, TypeError):
+            raw = None
             items, visible = list(ETFS), [c for c, _ in ETFS]
         st.session_state.etf_items = items
         st.session_state.etf_visible = visible
+        raw_funds = json.loads(raw).get("funds", {}) if raw else {}
+        if not isinstance(raw_funds, dict):
+            raw_funds = {}
+        st.session_state.etf_funds = {c: raw_funds.get(c, default_fund(c)) for c, _ in items
+                                    if isinstance(raw_funds.get(c, default_fund(c)), str)}
+    st.session_state.setdefault("etf_funds", {})
+    extra = st.session_state.setdefault("extra_fund_metadata", {})
+    for c, n in st.session_state.etf_items:
+        if c not in metadata and c not in extra:
+            data, error = lookup(c)
+            extra[c] = data or {"name": n, "funds": []}
+    metadata = fund_metadata()
+    for c, _ in st.session_state.etf_items:
+        valid = [f['code'] for f in fund_options(c)]
+        if st.session_state.etf_funds.get(c) not in valid:
+            st.session_state.etf_funds[c] = default_fund(c)
+    catalog.update({c: data['name'] for c, data in metadata.items()})
+    # 已有收藏仍兼容，已核实名称统一更新，基金选择独立于ETF行情代码。
+    st.session_state.etf_items = [(c, catalog.get(c, n)) for c,n in st.session_state.etf_items]
+    catalog.update(dict(st.session_state.etf_items))
     with st.sidebar:
         st.header("我的ETF")
-        st.caption("所有ETF均可改名、隐藏或移除，包括初始6只。")
-        with st.form("add_etf"):
-            code = st.text_input("ETF代码", max_chars=6, placeholder="6位数字", key="new_etf_code")
-            name = st.text_input("ETF名称 / 自定义名称", max_chars=40, key="new_etf_name")
-            submitted = st.form_submit_button("添加 / 更新名称", key="add_etf_submit")
-        if submitted:
-            try:
-                code, name = validate_etf(code, name)
-                items = dict(st.session_state.etf_items)
-                if code not in items and len(items) >= 50:
-                    raise ValueError("最多添加50只ETF。")
-                items[code] = name
+        code = st.selectbox("ETF股票代码及名称", list(catalog),
+                            format_func=lambda c: f"{c} {catalog[c]}",
+                            index=list(catalog).index(ETFS[0][0]), filter_mode="fuzzy",
+                            placeholder="输入部分代码或名称搜索", key="etf_search")
+        if code not in metadata:
+            with st.spinner("正在核对联接基金…"):
+                data, error = lookup(code)
+            extra[code] = data or {"name": catalog[code], "funds": []}
+            if data:
+                catalog[code] = data['name']
+            if error:
+                st.caption(error)
+        options = fund_options(code)
+        saved_fund = st.session_state.etf_funds.get(code, default_fund(code))
+        fund_codes = [x['code'] for x in options]
+        fund_names = {x['code']: x['name'] for x in options}
+        chosen = st.selectbox("基金名称及代码", fund_codes,
+                              index=fund_codes.index(saved_fund) if saved_fund in fund_codes else (0 if fund_codes else None),
+                              format_func=lambda f: f"{fund_names[f]} {f}",
+                              placeholder="暂无已核实的联接基金", disabled=not options,
+                              key=f"fund_choice_{code}")
+        if not options:
+            st.caption("暂无可确认的联接关系，仍可添加ETF。")
+        if st.button("添加 / 更新ETF", key="add_etf_submit"):
+            items = dict(st.session_state.etf_items)
+            if code not in items and len(items) >= 50:
+                st.error("最多添加50只ETF。")
+            else:
+                items[code] = catalog[code]
                 st.session_state.etf_items = list(items.items())
+                st.session_state.etf_funds[code] = chosen or ""
                 if code not in st.session_state.etf_visible:
                     st.session_state.etf_visible.append(code)
                 save_watchlist()
-                st.success(f"已保存 {code} {name}")
-            except ValueError as exc:
-                st.error(str(exc))
         labels = dict(st.session_state.etf_items)
         st.multiselect("需要显示的ETF", list(labels), key="etf_visible",
-                       format_func=lambda value: f"{value} {labels[value]}", on_change=save_watchlist)
-        if labels:
-            remove = st.selectbox("移除ETF", list(labels),
-                                  format_func=lambda value: f"{value} {labels[value]}")
-            if st.button("移除", key="remove_etf"):
-                st.session_state.etf_items = [(c, n) for c, n in st.session_state.etf_items if c != remove]
-                # widget 本轮已创建，用回调前的下一轮应用新选中值。
-                st.session_state.pending_visible = [c for c in st.session_state.etf_visible if c != remove]
-                st.query_params["watchlist"] = json.dumps(
-                    {"items": st.session_state.etf_items, "visible": st.session_state.pending_visible},
-                    ensure_ascii=False, separators=(",", ":"))
-                st.rerun()
-        st.caption("修改会保存到当前网址。请收藏修改后的完整网址，手机或服务重启后用该网址恢复。")
+                       format_func=lambda c: watchlist_label(c, labels[c]), on_change=save_watchlist)
+        st.caption("点击 × 取消展示；下拉可重新勾选。收藏完整网址可保存自选与基金选择。")
+        if catalog_error:
+            st.caption(catalog_error)
     return tuple((c, n) for c, n in st.session_state.etf_items if c in st.session_state.etf_visible)
 
 
@@ -326,7 +397,9 @@ def table_html(etfs, history, snapshots):
     for i, (code, name) in enumerate(etfs):
         snap = snapshots.get(code)
         stamp = datetime.fromisoformat(snap['stamp']).strftime('%m-%d %H:%M:%S') if snap else '获取失败'
-        rows.append('<tr><th><span class="fund-dot" style="background:' + COLORS[i % len(COLORS)] + '"></span>' + escape(name) + '<small>' + code + '</small></th>' +
+        fund = selected_fund(code)
+        fund_line = ('（基金：' + escape(fund['name']) + ' ' + fund['code'] + '）') if fund else '（基金：暂无已核实对应关系）'
+        rows.append('<tr><th><span class="fund-dot" style="background:' + COLORS[i % len(COLORS)] + '"></span>' + escape(name) + ' ' + code + '<small class="fund-detail">' + fund_line + '</small></th>' +
                     cell(history[code]['近1月']) + cell(history[code]['近3月']) +
                     cell(snap['pct'] if snap else None).replace('</td>',
                     '<small>' + stamp + (' · 日线' if snap and snap['source'] == '日线' else '') + '</small></td>') + '</tr>')
@@ -383,7 +456,7 @@ def render_dashboard(etfs=ETFS):
     with st.container(border=True, key="returns"):
         st.html('<div class="section-heading">区间表现<span>涨跌幅 · %</span></div>')
         st.html(table_html(etfs, history, snapshots))
-    st.caption("按昨收计算最新涨幅 · 免费行情存在延迟，刷新频率不代表行情零延迟。")
+    st.caption("涨幅为场内ETF表现，非联接基金净值收益。行情可能延迟。")
     if st.button("刷新行情", key="refresh_quotes"):
         load_realtime.clear()
         load_closed_quotes.clear()
@@ -408,7 +481,7 @@ def main():
     .st-key-performance,.st-key-returns {background:#fff;border-radius:18px!important;border:1px solid #e8edf5!important;box-shadow:0 3px 14px #24395206;padding:16px!important;}
     .app-heading {font-size:26px;font-weight:750;letter-spacing:-.6px;color:#172a46;margin:0;}
     .app-heading span {font-size:11px;letter-spacing:1.5px;color:#8796aa;margin-left:12px;font-weight:500;}
-    .section-heading {font-size:18px;font-weight:700;color:#233852;display:flex;align-items:center;justify-content:space-between;}
+    .section-heading {font-size:16px;font-weight:700;color:#233852;display:flex;align-items:center;justify-content:space-between;}
     .section-heading span {font-size:11px;font-weight:400;color:#8a96a8;}
     .market-status {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;color:#7b899d;font-size:10px;padding:0 0 3px;}
     .status-pill {background:#e8f3f1;color:#238879;border-radius:20px;padding:4px 9px;font-weight:600;}
@@ -418,11 +491,12 @@ def main():
     .fund-dot {display:inline-block;width:5px;height:5px;border-radius:50%;margin:0 5px 2px 0;}
     .etf-table {width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;color:#233852;}
     .etf-table th,.etf-table td {padding:10px 4px;text-align:right;border-bottom:1px solid #f0f3f7;overflow-wrap:anywhere;}
-    .etf-table th:first-child {width:31%;text-align:left;font-weight:600;}
+    .etf-table th:first-child {width:38%;text-align:left;font-weight:600;}
     .etf-table tbody tr:last-child>* {border-bottom:0;}
     .etf-table thead {color:#8b97a8;font-size:11px;}
     .etf-table thead th {font-weight:500;}
     .etf-table small {display:block;font-size:9px;color:#939eae;font-weight:normal;margin-top:3px;}
+    .etf-table .fund-detail {line-height:1.5;overflow-wrap:anywhere;}
     .etf-table .up {color:#df4560;font-weight:650;} .etf-table .down {color:#059a87;font-weight:650;}
     .st-key-performance [role="radiogroup"] {gap:6px;}
     .st-key-performance [role="radiogroup"] label {padding:6px 16px;border-radius:18px;background:#f4f6fa;margin:0;}
@@ -433,7 +507,7 @@ def main():
       [data-testid="stMainBlockContainer"] {padding:4rem .65rem .8rem;}
       .st-key-performance,.st-key-returns {padding:12px 9px!important;border-radius:14px!important;}
       .app-heading {font-size:23px;} .app-heading span {font-size:9px;}
-      .section-heading {font-size:16px;} .fund-legend {font-size:10px;gap:6px 10px;}
+      .section-heading {font-size:14px;} .fund-legend {font-size:10px;gap:6px 10px;}
       .etf-table {font-size:11px;} .etf-table th,.etf-table td {padding:9px 2px;}
       .etf-table small {font-size:8px;} .etf-table thead {font-size:10px;}
       .market-status {font-size:9px;}
