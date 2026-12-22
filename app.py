@@ -106,7 +106,7 @@ def selected_fund(code):
 
 def watchlist_label(code, name):
     fund = selected_fund(code)
-    return f"{name} {code}" + (f"（{fund['name']} {fund['code']}）" if fund else "")
+    return f"{name} {code}" + (f"（{fund['code']} {fund['name']}）" if fund else "")
 
 
 def manage_etfs():
@@ -162,9 +162,9 @@ def manage_etfs():
         saved_fund = st.session_state.etf_funds.get(code, default_fund(code))
         fund_codes = [x['code'] for x in options]
         fund_names = {x['code']: x['name'] for x in options}
-        chosen = st.selectbox("基金名称及代码", fund_codes,
+        chosen = st.selectbox("基金代码及名称", fund_codes,
                               index=fund_codes.index(saved_fund) if saved_fund in fund_codes else (0 if fund_codes else None),
-                              format_func=lambda f: f"{fund_names[f]} {f}",
+                              format_func=lambda f: f"{f} {fund_names[f]}",
                               placeholder="暂无已核实的联接基金", disabled=not options,
                               key=f"fund_choice_{code}")
         if not options:
@@ -293,8 +293,18 @@ def trend_options(history, period, live_prices=None, today=None, etfs=ETFS):
         "animation": False,
         "color": COLORS,
         "legend": {"show": False},
-        "tooltip": {"trigger": "axis", "confine": True, "valueFormatter": "%.2f%%"},
-        "grid": {"top": 20, "left": 8, "right": 18, "bottom": 22, "containLabel": True},
+        "tooltip": {
+            "trigger": "axis", "triggerOn": "mousemove|click", "confine": True,
+            "position": [8, 270], "enterable": True, "hideDelay": 800,
+            "transitionDuration": 0, "valueFormatter": "%.2f%%",
+            "className": "etf-chart-tooltip", "backgroundColor": "rgba(245,248,253,0.96)",
+            "borderColor": "#e5ebf3", "borderWidth": 1, "padding": 10,
+            "textStyle": {"fontSize": 11, "color": "#42536b"},
+            "extraCssText": "width:calc(100% - 38px);max-height:132px;overflow-y:auto;overflow-x:hidden;box-shadow:none;border-radius:10px;white-space:normal;",
+        },
+        "graphic": [{"type": "text", "left": 12, "top": 278, "silent": True,
+                     "style": {"text": "点按或移动到折线，查看当日涨跌幅", "fill": "#8a96a8", "fontSize": 11}}],
+        "grid": {"top": 20, "left": 8, "right": 18, "height": 230, "containLabel": True},
         "xAxis": {"type": "category", "data": dates, "boundaryGap": False,
                   "axisLabel": {"hideOverlap": True, "fontSize": 10}, "axisTick": {"show": False}},
         "yAxis": {"type": "value", "name": "",
@@ -398,7 +408,7 @@ def table_html(etfs, history, snapshots):
         snap = snapshots.get(code)
         stamp = datetime.fromisoformat(snap['stamp']).strftime('%m-%d %H:%M:%S') if snap else '获取失败'
         fund = selected_fund(code)
-        fund_line = ('（基金：' + escape(fund['name']) + ' ' + fund['code'] + '）') if fund else '（基金：暂无已核实对应关系）'
+        fund_line = ('（基金：' + fund['code'] + ' ' + escape(fund['name']) + '）') if fund else '（基金：暂无已核实对应关系）'
         rows.append('<tr><th><span class="fund-dot" style="background:' + COLORS[i % len(COLORS)] + '"></span>' + escape(name) + ' ' + code + '<small class="fund-detail">' + fund_line + '</small></th>' +
                     cell(history[code]['近1月']) + cell(history[code]['近3月']) +
                     cell(snap['pct'] if snap else None).replace('</td>',
@@ -452,7 +462,7 @@ def render_dashboard(etfs=ETFS):
         live = {c: x['price'] for c, x in snapshots.items() if x and
                 x['stamp'][:10] == now.date().isoformat()}
         with chart.container():
-            st.echarts_chart(trend_options(history, period, live or None, now.date(), etfs), height=285)
+            st.echarts_chart(trend_options(history, period, live or None, now.date(), etfs), height=435, key="trend_chart")
     with st.container(border=True, key="returns"):
         st.html('<div class="section-heading">区间表现<span>涨跌幅 · %</span></div>')
         st.html(table_html(etfs, history, snapshots))
@@ -488,6 +498,13 @@ def main():
     .fund-legend {display:flex;flex-wrap:wrap;gap:7px 14px;font-size:11px;color:#67788d;padding-top:4px;}
     .fund-legend span {display:flex;align-items:center;gap:5px;overflow-wrap:anywhere;}
     .fund-legend i {width:12px;height:3px;border-radius:3px;flex-shrink:0;}
+    .etf-chart-tooltip>div>div>div:nth-child(2) {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 18px;}
+    .etf-chart-tooltip>div>div>div:nth-child(2)>div {margin:0!important;min-width:0;}
+    .etf-chart-tooltip div:has(>span) {display:grid;grid-template-columns:10px minmax(0,1fr) max-content;gap:4px;align-items:start;line-height:1.4!important;}
+    .etf-chart-tooltip [style*="clear:both"] {display:none;}
+    .etf-chart-tooltip span {float:none!important;margin-left:0!important;white-space:normal;overflow-wrap:anywhere;}
+    .etf-chart-tooltip span:nth-of-type(3) {white-space:nowrap;}
+    @media(max-width:600px) {.etf-chart-tooltip>div>div>div:nth-child(2) {grid-template-columns:1fr;}}
     .fund-dot {display:inline-block;width:5px;height:5px;border-radius:50%;margin:0 5px 2px 0;}
     .etf-table {width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;color:#233852;}
     .etf-table th,.etf-table td {padding:10px 4px;text-align:right;border-bottom:1px solid #f0f3f7;overflow-wrap:anywhere;}
