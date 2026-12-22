@@ -403,7 +403,7 @@ def main():
     st.html("""<style>
     html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"] {overflow-x:hidden;max-width:100%;}
     [data-testid="stAppViewContainer"] {background:#f4f6fa;}
-    [data-testid="stMainBlockContainer"] {max-width:1000px;padding:2.5rem 1.2rem 1rem;}
+    [data-testid="stMainBlockContainer"] {max-width:1000px;padding:4rem 1.2rem 1rem;}
     [data-testid="stMainBlockContainer"] [data-testid="stVerticalBlock"] {gap:.55rem;}
     .st-key-performance,.st-key-returns {background:#fff;border-radius:18px!important;border:1px solid #e8edf5!important;box-shadow:0 3px 14px #24395206;padding:16px!important;}
     .app-heading {font-size:26px;font-weight:750;letter-spacing:-.6px;color:#172a46;margin:0;}
@@ -430,7 +430,7 @@ def main():
     .st-key-performance [role="radiogroup"] label>div:first-child {display:none;}
     [data-testid="stCaptionContainer"] p {font-size:10px;line-height:1.4;}
     @media(max-width:600px) {
-      [data-testid="stMainBlockContainer"] {padding:2.4rem .65rem .8rem;}
+      [data-testid="stMainBlockContainer"] {padding:4rem .65rem .8rem;}
       .st-key-performance,.st-key-returns {padding:12px 9px!important;border-radius:14px!important;}
       .app-heading {font-size:23px;} .app-heading span {font-size:9px;}
       .section-heading {font-size:16px;} .fund-legend {font-size:10px;gap:6px 10px;}
