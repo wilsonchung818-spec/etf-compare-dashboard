@@ -21,6 +21,21 @@ class Checks(unittest.TestCase):
         self.addCleanup(self.names_patch.stop);self.addCleanup(self.lookup_patch.stop)
     def test_defaults(self):
         self.assertEqual([c for c,n in app.ETFS],['159526','159583','588170','159506','518850','515450'])
+    def test_chart_selection_persists_and_clears(self):
+        options={'xAxis':{'data':['2026-12-21','2026-12-22','2026-12-23']},
+                 'series':[{'name':'A','data':[0,2,3]},{'name':'B','data':[0,None,4]}]}
+        state={}
+        def event(*pairs):
+            return NS(selection=NS(selected=[{'series_index':s,'data_indices':[i]} for s,i in pairs]))
+        self.assertEqual(app.selected_chart_date(event(),options,state),'2026-12-23')
+        self.assertEqual(app.selected_chart_date(event((0,1)),options,state),'2026-12-22')
+        self.assertEqual(app.selected_chart_date(event((0,1)),options,state),'2026-12-22')
+        html=app.chart_detail_html(options,'2026-12-22')
+        self.assertIn('+2.00%',html)
+        self.assertIn('—',html)
+        self.assertEqual(html.count('chart-detail-row'),2)
+        self.assertEqual(app.selected_chart_date(event((0,1),(1,0)),options,state),'2026-12-21')
+        self.assertEqual(app.selected_chart_date(event(),options,state),'2026-12-23')
     def test_lunch_weekend_and_previous_close(self):
         q=NS(code='159526',timestamp=NOW.replace(hour=11,minute=30),last=110,prev_close=100)
         with patch.object(app,'market_now',return_value=NOW),patch.object(app,'get_etf_quotes',return_value=[q]):

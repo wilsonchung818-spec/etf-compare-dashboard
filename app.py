@@ -283,28 +283,21 @@ def trend_options(history, period, live_prices=None, today=None, etfs=ETFS):
             last = live_prices.get(code)
             values[today.isoformat()] = (last / base - 1) * 100 if last and base else None
         lines.append({
-            "name": name, "type": "line", "showSymbol": False,
+            "name": name, "type": "line", "showSymbol": True,
+            "symbolSize": 6, "selectedMode": "single",
             "connectNulls": False, "smooth": False,
             "lineStyle": {"width": 2.5},
-            "emphasis": {"focus": "series"},
+            "emphasis": {"disabled": True, "focus": "none"},
+            "select": {"itemStyle": {"borderWidth": 2}},
+            "blur": {"lineStyle": {"opacity": 1}, "itemStyle": {"opacity": 1}},
             "data": [values.get(day) for day in dates],
         })
     return {
         "animation": False,
         "color": COLORS,
         "legend": {"show": False},
-        "tooltip": {
-            "trigger": "axis", "triggerOn": "mousemove|click", "confine": True,
-            "position": [8, 270], "enterable": True, "hideDelay": 800,
-            "transitionDuration": 0, "valueFormatter": "%.2f%%",
-            "className": "etf-chart-tooltip", "backgroundColor": "rgba(245,248,253,0.96)",
-            "borderColor": "#e5ebf3", "borderWidth": 1, "padding": 10,
-            "textStyle": {"fontSize": 11, "color": "#42536b"},
-            "extraCssText": "width:calc(100% - 38px);max-height:132px;overflow-y:auto;overflow-x:hidden;box-shadow:none;border-radius:10px;white-space:normal;",
-        },
-        "graphic": [{"type": "text", "left": 12, "top": 278, "silent": True,
-                     "style": {"text": "点按或移动到折线，查看当日涨跌幅", "fill": "#8a96a8", "fontSize": 11}}],
-        "grid": {"top": 20, "left": 8, "right": 18, "height": 230, "containLabel": True},
+        "tooltip": {"show": False},
+        "grid": {"top": 10, "left": 2, "right": 8, "bottom": 6, "containLabel": True},
         "xAxis": {"type": "category", "data": dates, "boundaryGap": False,
                   "axisLabel": {"hideOverlap": True, "fontSize": 10}, "axisTick": {"show": False}},
         "yAxis": {"type": "value", "name": "",
@@ -312,6 +305,59 @@ def trend_options(history, period, live_prices=None, today=None, etfs=ETFS):
                   "splitLine": {"lineStyle": {"type": "dashed", "color": "#E5E7EB"}}},
         "series": lines,
     }
+
+
+def selected_chart_date(event, options, state):
+    """保留点按的日期；周期/ETF切换时由调用方重置，自动刷新不跳回最新日。"""
+    dates = options['xAxis']['data']
+    pairs = {(g['series_index'], i) for g in event.selection.selected
+             for i in g['data_indices'] if 0 <= i < len(dates)}
+    previous = state.get('pairs', set())
+    added = pairs - previous
+    if added:
+        state['date'] = dates[sorted(added)[-1][1]]
+    elif not pairs and previous:
+        state.pop('date', None)
+    state['pairs'] = pairs
+    latest = next((dates[i] for i in range(len(dates)-1, -1, -1)
+                   if any(s['data'][i] is not None for s in options['series'])), None)
+    return state.get('date') if state.get('date') in dates else latest
+
+
+def chart_detail_html(options, day):
+    dates = options['xAxis']['data']
+    index = dates.index(day) if day in dates else None
+    rows = []
+    for i, series in enumerate(options['series']):
+        value = series['data'][index] if index is not None else None
+        text = f'{value:+.2f}%' if value is not None else '—'
+        rows.append('<div class="chart-detail-row"><i style="background:' +
+                    COLORS[i % len(COLORS)] + '"></i><span>' + escape(series['name']) +
+                    '</span><strong>' + text + '</strong></div>')
+    return ('<div class="chart-details"><div class="chart-detail-date">' +
+            escape(day or '暂无数据') + '<span>点按曲线圆点查看 · 双击恢复最新</span></div>' +
+            '<div class="chart-detail-grid">' + ''.join(rows) + '</div></div>')
+
+
+def market_status_html(status, snapshots, now):
+    # 只运行本站固定脚本。时钟与行情时间分开，不让本地时钟冒充源端报价时间。
+    markup = ('<div class="market-status"><span class="status-pill">' + status +
+              '</span><span>行情时间（北京） ' + quote_time_label(snapshots) +
+              '</span><span class="beijing-clock">北京时间 <time id="beijing-now">' +
+              now.strftime('%Y-%m-%d %H:%M:%S') + '</time></span></div>')
+    script = """<script>(() => {
+      clearInterval(window.etfClockTimer);
+      const origin = SERVER_TIME, started = performance.now();
+      const format = new Intl.DateTimeFormat('sv-SE', {timeZone:'Asia/Shanghai',
+        year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
+      const tick = () => {
+        const node = document.getElementById('beijing-now');
+        if (!node) { clearInterval(window.etfClockTimer); return; }
+        node.textContent = format.format(new Date(origin + performance.now() - started));
+      };
+      tick(); window.etfClockTimer = setInterval(tick, 1000);
+    })();</script>""".replace('SERVER_TIME', str(int(now.timestamp() * 1000)))
+    return markup + script
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -449,20 +495,25 @@ def render_dashboard(etfs=ETFS):
         if snapshots[code]:
             saved[code] = snapshots[code]
     status = "交易中 · 3秒刷新" if active else "休市 · 保留最近行情"
-    st.html('<div class="market-status"><span class="status-pill">' + status +
-            '</span><span>行情时间（北京） ' + quote_time_label(snapshots) + '</span></div>')
+    st.html(market_status_html(status, snapshots, market_now()), unsafe_allow_javascript=True)
     with st.container(border=True, key="performance"):
         st.html('<div class="section-heading">业绩走势<span>区间累计涨跌幅</span></div>')
-        legend = ''.join('<span><i style="background:' + COLORS[i % len(COLORS)] +
-                         '"></i>' + escape(n) + '</span>' for i, (c,n) in enumerate(etfs))
-        st.html('<div class="fund-legend">' + legend + '</div>')
         chart = st.empty()
         period = st.radio("对比区间", ["近1月", "近3月"], index=0, horizontal=True,
                           label_visibility="collapsed", key="period")
         live = {c: x['price'] for c, x in snapshots.items() if x and
                 x['stamp'][:10] == now.date().isoformat()}
         with chart.container():
-            st.echarts_chart(trend_options(history, period, live or None, now.date(), etfs), height=435, key="trend_chart")
+            options = trend_options(history, period, live or None, now.date(), etfs)
+            identity = (period, codes)
+            if st.session_state.get('chart_identity') != identity:
+                st.session_state.chart_identity = identity
+                st.session_state.chart_date_state = {}
+            # 周期和基金变动时清除旧索引；同周期自动刷新保持图表和选择稳定。
+            event = st.echarts_chart(options, height=250,
+                                    key='trend_chart_' + period + '_'.join(codes), on_select='rerun')
+            day = selected_chart_date(event, options, st.session_state.chart_date_state)
+            st.html(chart_detail_html(options, day))
     with st.container(border=True, key="returns"):
         st.html('<div class="section-heading">区间表现<span>涨跌幅 · %</span></div>')
         st.html(table_html(etfs, history, snapshots))
@@ -495,16 +546,16 @@ def main():
     .section-heading span {font-size:11px;font-weight:400;color:#8a96a8;}
     .market-status {display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;color:#7b899d;font-size:10px;padding:0 0 3px;}
     .status-pill {background:#e8f3f1;color:#238879;border-radius:20px;padding:4px 9px;font-weight:600;}
-    .fund-legend {display:flex;flex-wrap:wrap;gap:7px 14px;font-size:11px;color:#67788d;padding-top:4px;}
-    .fund-legend span {display:flex;align-items:center;gap:5px;overflow-wrap:anywhere;}
-    .fund-legend i {width:12px;height:3px;border-radius:3px;flex-shrink:0;}
-    .etf-chart-tooltip>div>div>div:nth-child(2) {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px 18px;}
-    .etf-chart-tooltip>div>div>div:nth-child(2)>div {margin:0!important;min-width:0;}
-    .etf-chart-tooltip div:has(>span) {display:grid;grid-template-columns:10px minmax(0,1fr) max-content;gap:4px;align-items:start;line-height:1.4!important;}
-    .etf-chart-tooltip [style*="clear:both"] {display:none;}
-    .etf-chart-tooltip span {float:none!important;margin-left:0!important;white-space:normal;overflow-wrap:anywhere;}
-    .etf-chart-tooltip span:nth-of-type(3) {white-space:nowrap;}
-    @media(max-width:600px) {.etf-chart-tooltip>div>div>div:nth-child(2) {grid-template-columns:1fr;}}
+    .beijing-clock {margin-left:auto;font-variant-numeric:tabular-nums;white-space:nowrap;}
+    .chart-details {background:#f6f8fc;border:1px solid #e8edf5;border-radius:10px;padding:9px 11px;color:#50627b;}
+    .chart-detail-date {display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;font-size:11px;margin-bottom:7px;font-variant-numeric:tabular-nums;}
+    .chart-detail-date span {font-size:10px;color:#8a96a8;}
+    .chart-detail-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 18px;}
+    .chart-detail-row {display:grid;grid-template-columns:7px minmax(0,1fr) max-content;gap:5px;align-items:start;font-size:11px;line-height:1.5;}
+    .chart-detail-row i {width:7px;height:7px;border-radius:50%;margin-top:5px;}
+    .chart-detail-row span {overflow-wrap:anywhere;}
+    .chart-detail-row strong {font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;}
+    .st-key-performance [data-testid="stVerticalBlock"] {gap:.3rem!important;}
     .fund-dot {display:inline-block;width:5px;height:5px;border-radius:50%;margin:0 5px 2px 0;}
     .etf-table {width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums;color:#233852;}
     .etf-table th,.etf-table td {padding:10px 4px;text-align:right;border-bottom:1px solid #f0f3f7;overflow-wrap:anywhere;}
@@ -524,7 +575,9 @@ def main():
       [data-testid="stMainBlockContainer"] {padding:4rem .65rem .8rem;}
       .st-key-performance,.st-key-returns {padding:12px 9px!important;border-radius:14px!important;}
       .app-heading {font-size:23px;} .app-heading span {font-size:9px;}
-      .section-heading {font-size:14px;} .fund-legend {font-size:10px;gap:6px 10px;}
+      .section-heading {font-size:14px;}
+      .chart-detail-grid {grid-template-columns:1fr;gap:5px;}
+      .chart-details {padding:8px;} .chart-detail-row {font-size:10px;}
       .etf-table {font-size:11px;} .etf-table th,.etf-table td {padding:9px 2px;}
       .etf-table small {font-size:8px;} .etf-table thead {font-size:10px;}
       .market-status {font-size:9px;}
