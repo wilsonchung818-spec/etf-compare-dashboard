@@ -27,6 +27,28 @@ COLORS = ["#2878E8", "#08A6A6", "#9363D7", "#E3A22F", "#E76B86", "#637994",
 BEIJING = timezone(timedelta(hours=8))
 
 
+@st.cache_resource
+def trend_component():
+    """本地组件在浏览器内处理指针，避免每次移动都触发行情请求。"""
+    folder = Path(__file__).resolve().parent
+    return st.components.v2.component(
+        "etf_trend_crosshair",
+        html='''<div class="trend-root">
+          <div class="trend-plot">
+            <svg class="trend-svg" role="img" aria-label="ETF累计涨跌幅走势"></svg>
+            <button type="button" class="trend-fullscreen" aria-label="全屏" title="全屏">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path d="M9 4H4v5 M15 4h5v5 M4 15v5h5 M20 15v5h-5"/>
+              </svg>
+            </button>
+          </div>
+          <div class="trend-details" aria-live="off"></div>
+        </div>''',
+        css=(folder / "trend_chart.css").read_text(encoding="utf-8"),
+        js=(folder / "trend_chart.js").read_text(encoding="utf-8"),
+    )
+
+
 def market_now():
     return datetime.now(BEIJING)
 
@@ -282,61 +304,12 @@ def trend_options(history, period, live_prices=None, today=None, etfs=ETFS):
             # 今天的点随报价更新，仍与历史首日比较；绝不把单日涨幅接到累计线上。
             last = live_prices.get(code)
             values[today.isoformat()] = (last / base - 1) * 100 if last and base else None
-        lines.append({
-            "name": name, "type": "line", "showSymbol": True,
-            "symbolSize": 6, "selectedMode": "single",
-            "connectNulls": False, "smooth": False,
-            "lineStyle": {"width": 2.5},
-            "emphasis": {"disabled": True, "focus": "none"},
-            "select": {"itemStyle": {"borderWidth": 2}},
-            "blur": {"lineStyle": {"opacity": 1}, "itemStyle": {"opacity": 1}},
-            "data": [values.get(day) for day in dates],
-        })
+        lines.append({"name": name, "color": COLORS[len(lines) % len(COLORS)],
+                      "values": [values.get(day) for day in dates]})
     return {
-        "animation": False,
-        "color": COLORS,
-        "legend": {"show": False},
-        "tooltip": {"show": False},
-        "grid": {"top": 10, "left": 2, "right": 8, "bottom": 6, "containLabel": True},
-        "xAxis": {"type": "category", "data": dates, "boundaryGap": False,
-                  "axisLabel": {"hideOverlap": True, "fontSize": 10}, "axisTick": {"show": False}},
-        "yAxis": {"type": "value", "name": "",
-                  "axisLabel": {"formatter": "%.2f%%", "fontSize": 10},
-                  "splitLine": {"lineStyle": {"type": "dashed", "color": "#E5E7EB"}}},
+        "dates": dates,
         "series": lines,
     }
-
-
-def selected_chart_date(event, options, state):
-    """保留点按的日期；周期/ETF切换时由调用方重置，自动刷新不跳回最新日。"""
-    dates = options['xAxis']['data']
-    pairs = {(g['series_index'], i) for g in event.selection.selected
-             for i in g['data_indices'] if 0 <= i < len(dates)}
-    previous = state.get('pairs', set())
-    added = pairs - previous
-    if added:
-        state['date'] = dates[sorted(added)[-1][1]]
-    elif not pairs and previous:
-        state.pop('date', None)
-    state['pairs'] = pairs
-    latest = next((dates[i] for i in range(len(dates)-1, -1, -1)
-                   if any(s['data'][i] is not None for s in options['series'])), None)
-    return state.get('date') if state.get('date') in dates else latest
-
-
-def chart_detail_html(options, day):
-    dates = options['xAxis']['data']
-    index = dates.index(day) if day in dates else None
-    rows = []
-    for i, series in enumerate(options['series']):
-        value = series['data'][index] if index is not None else None
-        text = f'{value:+.2f}%' if value is not None else '—'
-        rows.append('<div class="chart-detail-row"><i style="background:' +
-                    COLORS[i % len(COLORS)] + '"></i><span>' + escape(series['name']) +
-                    '</span><strong>' + text + '</strong></div>')
-    return ('<div class="chart-details"><div class="chart-detail-date">' +
-            escape(day or '暂无数据') + '<span>点按曲线圆点查看 · 双击恢复最新</span></div>' +
-            '<div class="chart-detail-grid">' + ''.join(rows) + '</div></div>')
 
 
 def market_status_html(status, snapshots, now):
@@ -498,22 +471,18 @@ def render_dashboard(etfs=ETFS):
     st.html(market_status_html(status, snapshots, market_now()), unsafe_allow_javascript=True)
     with st.container(border=True, key="performance"):
         st.html('<div class="section-heading">业绩走势<span>区间累计涨跌幅</span></div>')
-        chart = st.empty()
+        chart = st.container()
         period = st.radio("对比区间", ["近1月", "近3月"], index=0, horizontal=True,
                           label_visibility="collapsed", key="period")
         live = {c: x['price'] for c, x in snapshots.items() if x and
                 x['stamp'][:10] == now.date().isoformat()}
         with chart.container():
             options = trend_options(history, period, live or None, now.date(), etfs)
-            identity = (period, codes)
-            if st.session_state.get('chart_identity') != identity:
-                st.session_state.chart_identity = identity
-                st.session_state.chart_date_state = {}
-            # 周期和基金变动时清除旧索引；同周期自动刷新保持图表和选择稳定。
-            event = st.echarts_chart(options, height=250,
-                                    key='trend_chart_' + period + '_'.join(codes), on_select='rerun')
-            day = selected_chart_date(event, options, st.session_state.chart_date_state)
-            st.html(chart_detail_html(options, day))
+            # 指针和日期明细在浏览器内同步，刷新行情时保留所选日期。
+            trend_component()(
+                data={**options, "identity": period + "_" + "_".join(codes)},
+                key="trend_" + period + "_" + "_".join(codes),
+            )
     with st.container(border=True, key="returns"):
         st.html('<div class="section-heading">区间表现<span>涨跌幅 · %</span></div>')
         st.html(table_html(etfs, history, snapshots))
