@@ -3,7 +3,6 @@ from datetime import timedelta, datetime
 from html import escape
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
-from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import re
 
@@ -35,33 +34,57 @@ def stock_quotes(codes):
     return {q.code: q for q in get_stock_quotes(codes)}
 
 
-@st.cache_data(ttl=600, show_spinner=False)
-def flow_history(code):
-    payload = read_json("https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
-                        {"secid": secid(code), "klt": "101", "lmt": "110",
-                         "fields1": "f1,f2,f3,f7",
-                         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65",
-                         "ut": "b2884a393a59ad64002292a3e90d46a5"})
-    rows = (payload.get("data") or {}).get("klines") or []
-    result = []
-    for line in rows:
-        parts = line.split(",")
-        if len(parts) >= 2:
-            result.append((parts[0][:10], float(parts[1])))
-    return result
+SECTOR_FLOW_URL = "https://market.ft.tech/gateway/api/v1/market/data/eastmoney-sector-flow"
+
+
+def sector_flow_request(**params):
+    """公开的东方财富板块日资金流镜像，金额单位为亿元。"""
+    payload = read_json(SECTOR_FLOW_URL, params)
+    if payload.get("code") != 200 or not isinstance(payload.get("data"), dict):
+        raise ValueError("行业资金数据服务返回异常")
+    return payload["data"]
 
 
 @st.cache_data(ttl=600, show_spinner=False)
-def boards(kind):
-    payload = read_json("https://push2.eastmoney.com/api/qt/clist/get",
-                        {"pn": 1, "pz": 600, "po": 1, "np": 1, "fltt": 2,
-                         "fid": "f62", "fs": "m:90+t:" + ("2" if kind == "行业" else "3"),
-                         "fields": "f12,f14,f62,f3"})
-    diff = (payload.get("data") or {}).get("diff") or []
-    if isinstance(diff, dict):
-        diff = diff.values()
-    return [{"code": x.get("f12"), "name": x.get("f14"), "flow": x.get("f62"),
-             "change": x.get("f3")} for x in diff if x.get("f12") and x.get("f14")]
+def latest_sector_day():
+    records = sector_flow_request(board_type="industry", board_level=2,
+                                  page=1, page_size=1).get("records") or []
+    if not records or not re.fullmatch(r"\d{8}", str(records[0].get("trade_date", ""))):
+        raise ValueError("未取得行业资金数据日期")
+    return str(records[0]["trade_date"])
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def sector_snapshot(day):
+    items = []
+    page = 1
+    while True:
+        result = sector_flow_request(board_type="industry", board_level=2, trade_date=day,
+                                     page=page, page_size=500)
+        records = result.get("records") or []
+        for row in records:
+            try:
+                items.append({"code": str(row["board_code"]), "name": str(row["board_name"]),
+                              "flow": float(row["main_net"]) * 1e8, "change": None})
+            except (KeyError, TypeError, ValueError):
+                continue
+        if page * 500 >= int(result.get("total") or 0) or not records:
+            break
+        page += 1
+    return items
+
+
+@st.cache_data(ttl=600, show_spinner=False)
+def sector_history(code):
+    records = sector_flow_request(board_code=code, page=1, page_size=90).get("records") or []
+    rows = []
+    for row in records:
+        try:
+            day = datetime.strptime(str(row["trade_date"]), "%Y%m%d").date().isoformat()
+            rows.append((day, float(row["main_net"]) * 1e8))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return sorted(rows)
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -85,35 +108,35 @@ def stock_catalog():
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+def board_constituents(code):
+    """板块成员由公开目录给出；股票涨跌幅仍由 ashare-data-lite 行情计算。"""
+    members = []
+    page = 1
+    while True:
+        payload = read_json(
+            "https://market.ft.tech/gateway/api/v1/market/data/eastmoney-board-constituents",
+            {"board_code": code, "page": page, "page_size": 500})
+        if payload.get("code") != 200:
+            raise ValueError("行业成分股服务返回异常")
+        data = payload.get("data") or {}
+        records = data.get("records") or []
+        members.extend({"code": str(x["stock_code"]), "name": str(x["stock_name"])}
+                       for x in records if x.get("stock_code") and x.get("stock_name"))
+        if page * 500 >= int(data.get("total") or 0) or not records:
+            break
+        page += 1
+    return members
+
+
 def board_stocks(code, ascending=False):
-    payload = read_json("https://push2.eastmoney.com/api/qt/clist/get",
-                        {"pn": 1, "pz": 5, "po": 0 if ascending else 1, "np": 1,
-                         "fltt": 2, "fid": "f3", "fs": "b:" + code,
-                         "fields": "f12,f14,f3"})
-    diff = (payload.get("data") or {}).get("diff") or []
-    if isinstance(diff, dict):
-        diff = diff.values()
-    return [{"code": x.get("f12"), "name": x.get("f14"), "change": x.get("f3")}
-            for x in diff if x.get("f12")]
-
-
-@st.cache_data(ttl=600, show_spinner=False)
-def board_flow(code):
-    payload = read_json("https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
-                        {"secid": "90." + code, "klt": "101", "lmt": "110",
-                         "fields1": "f1,f2,f3,f7",
-                         "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61,f62,f63,f64,f65",
-                         "ut": "b2884a393a59ad64002292a3e90d46a5"})
-    rows = (payload.get("data") or {}).get("klines") or []
-    return [(x.split(",")[0][:10], float(x.split(",")[1])) for x in rows
-            if len(x.split(",")) >= 2]
-
-
-def flow_summary(rows, count):
-    if not rows:
-        return "—"
-    values = rows[-count:]
-    return f"{sum(v for _, v in values) / 1e8:+.2f} 亿"
+    members = board_constituents(code)
+    quotes = stock_quotes(tuple(x["code"] for x in members)) if members else {}
+    ranked = []
+    for member in members:
+        quote = quotes.get(member["code"])
+        if quote and quote.last and quote.prev_close:
+            ranked.append({**member, "change": (quote.last / quote.prev_close - 1) * 100})
+    return sorted(ranked, key=lambda x: x["change"], reverse=not ascending)[:5]
 
 
 def news_search(keyword, since):
@@ -238,22 +261,6 @@ def render_stock_compare(now, chart_component, colors):
     return selected, quotes
 
 
-@st.cache_data(ttl=600, show_spinner=False)
-def historical_sector_sample(codes, day):
-    """限定样本数量和并发，避免免费公开接口被大量请求压垮。"""
-    result = []
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        futures = {pool.submit(board_flow, code): code for code in codes}
-        for future in as_completed(futures):
-            try:
-                amount = next((v for d, v in future.result() if d == day), None)
-                if amount is not None:
-                    result.append((futures[future], amount))
-            except Exception:
-                pass
-    return result
-
-
 def flow_chart(rows, board_name):
     dates = [d for d, _ in rows]
     daily = [round(v / 1e8, 2) for _, v in rows]
@@ -300,29 +307,30 @@ def flow_tiles(items, title):
                                  "breadcrumb": {"show": False}}]},
                     height=370, key="flow_tiles_" + title)
     st.dataframe([{"行业": x["name"], "代码": x["code"],
-                   "主力净流入(亿)": f'{x["flow"]/1e8:+.2f}',
-                   "涨跌幅": f'{x["change"]:+.2f}%' if isinstance(x.get("change"), (int, float)) else "—"}
+                   "主力净流入(亿)": f'{x["flow"]/1e8:+.2f}'}
                   for x in ordered], hide_index=True, use_container_width=True)
 
 
-def render_flows(selected):
-    st.caption("资金流入流出 · 东方财富主力资金口径。数值为净流入，负数表示净流出。")
+def render_flows():
+    st.caption("资金流入流出 · 东方财富板块日资金流公开镜像。正数为净流入，负数为净流出；以标注的数据日期为准。")
     period = st.radio("行业资金区间", ["当日", "5日", "10日", "1个月", "3个月"],
                       horizontal=True)
     try:
-        items = boards("行业")
+        latest_day = latest_sector_day()
+        items = sector_snapshot(latest_day)
     except Exception as exc:
-        st.warning(f"行业资金流暂不可用：{exc}")
+        st.warning("行业资金数据服务暂时不可用，请稍后刷新。")
         return
     if not items:
-        st.info("暂无行业资金流数据。")
+        st.info("最近交易日暂无行业资金流数据。")
         return
+    st.caption("数据日期：" + datetime.strptime(latest_day, "%Y%m%d").date().isoformat())
     selected_board = st.selectbox("查看行业", items, format_func=lambda x: x["name"] + " · " + x["code"],
                                   index=next((i for i, x in enumerate(items)
                                               if x["name"] == "半导体"), 0),
                                   key="flow_board")
     try:
-        history = board_flow(selected_board["code"])
+        history = sector_history(selected_board["code"])
     except Exception:
         history = []
     counts = {"当日": 1, "5日": 5, "10日": 10, "1个月": 20, "3个月": 60}
@@ -339,19 +347,14 @@ def render_flows(selected):
     else:
         day = None
         st.info("该行业历史逐日资金流暂不可用；下方仍显示最新行业快照。")
-    latest_day = history[-1][0] if history else None
-    if day and day != latest_day:
-        sample = items[:12]
-        codes = tuple(dict.fromkeys([x["code"] for x in sample] + [selected_board["code"]]))
-        sample_flow = dict(historical_sector_sample(codes, day))
-        shown = [{**x, "flow": sample_flow[x["code"]]} for x in items
-                 if x["code"] in sample_flow]
-        flow_tiles(shown, day + " · 行业历史样本")
-        st.info("历史截面只覆盖当前排行靠前的12个行业及所选行业；公开接口不提供完整的历史行业成分股快照，因此不把今天的个股排行冒充为该日排行。")
+    if day and day.replace("-", "") != latest_day:
+        try:
+            flow_tiles(sector_snapshot(day.replace("-", "")), day + " · 全部行业")
+        except Exception:
+            st.info("所选交易日的行业截面暂不可用。")
+        st.info("历史行业成分股快照暂不可用，因此不展示今天的个股排行。")
     else:
-        current = [{**x, "flow": float(x["flow"])} for x in items
-                   if isinstance(x.get("flow"), (int, float))]
-        flow_tiles(current, "最近交易日 · 全部行业")
+        flow_tiles(items, "最近交易日 · 全部行业")
         try:
             leaders = board_stocks(selected_board["code"], False)
             laggards = board_stocks(selected_board["code"], True)
@@ -367,20 +370,7 @@ def render_flows(selected):
                             height=270, key="industry_stock_tiles")
             st.caption("成分股为当前行业名单与最新涨跌幅，非历史截面。")
         except Exception as exc:
-            st.warning(f"行业成分股暂不可用：{exc}")
-    if selected:
-        with st.expander("自选个股资金流入流出"):
-            result = []
-            for code in selected:
-                try:
-                    flow = flow_history(code)
-                    result.append({"代码": code, "数据日": flow[-1][0] if flow else "—",
-                                   "当日": flow_summary(flow, 1), "近30日": flow_summary(flow, 30),
-                                   "近90日": flow_summary(flow, 90)})
-                except Exception:
-                    result.append({"代码": code, "数据日": "—", "当日": "—",
-                                   "近30日": "—", "近90日": "—"})
-            st.dataframe(result, hide_index=True, use_container_width=True)
+            st.info("行业成分股榜单暂不可用，行业资金流数据仍可正常查看。")
 
 
 def render_research(selected, stock_quotes_map, etfs, now):

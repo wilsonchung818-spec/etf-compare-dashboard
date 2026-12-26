@@ -558,13 +558,13 @@ def main():
     st.html('<div class="app-heading">ETF自选对比<span>MARKET WATCH</span></div>')
     page = st.radio("分析页面", ["ETF对比", "个股对比", "资金流入流出", "基本面与新闻"],
                     horizontal=True, label_visibility="collapsed")
-    etfs = manage_etfs()
+    etfs = manage_etfs() if page in ("ETF对比", "基本面与新闻") else []
     if page == "ETF对比":
         render_dashboard(etfs)
     elif page == "个股对比":
         render_stock_compare(market_now(), trend_component(), COLORS)
     elif page == "资金流入流出":
-        render_flows(st.session_state.get("stock_codes", []))
+        render_flows()
     else:
         codes = st.session_state.get("stock_codes", [])
         try:
