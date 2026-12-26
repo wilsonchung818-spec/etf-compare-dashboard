@@ -556,14 +556,14 @@ def main():
     if "pending_visible" in st.session_state:
         st.session_state.etf_visible = st.session_state.pop("pending_visible")
     st.html('<div class="app-heading">ETF自选对比<span>MARKET WATCH</span></div>')
-    page = st.radio("分析页面", ["ETF对比", "个股对比", "资金流", "基本面与新闻"],
+    page = st.radio("分析页面", ["ETF对比", "个股对比", "资金流入流出", "基本面与新闻"],
                     horizontal=True, label_visibility="collapsed")
     etfs = manage_etfs()
     if page == "ETF对比":
         render_dashboard(etfs)
     elif page == "个股对比":
         render_stock_compare(market_now(), trend_component(), COLORS)
-    elif page == "资金流":
+    elif page == "资金流入流出":
         render_flows(st.session_state.get("stock_codes", []))
     else:
         codes = st.session_state.get("stock_codes", [])
