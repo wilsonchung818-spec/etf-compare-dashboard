@@ -7,6 +7,7 @@ import re
 from html import escape
 from pathlib import Path
 from fund_metadata import directory, lookup
+from stock_dashboard import render_stock_compare, render_flows, render_research, stock_quotes
 
 import pandas as pd  # Streamlit 自带依赖，无需额外安装。
 import streamlit as st
@@ -555,8 +556,22 @@ def main():
     if "pending_visible" in st.session_state:
         st.session_state.etf_visible = st.session_state.pop("pending_visible")
     st.html('<div class="app-heading">ETF自选对比<span>MARKET WATCH</span></div>')
+    page = st.radio("分析页面", ["ETF对比", "个股对比", "资金流", "基本面与新闻"],
+                    horizontal=True, label_visibility="collapsed")
     etfs = manage_etfs()
-    render_dashboard(etfs)
+    if page == "ETF对比":
+        render_dashboard(etfs)
+    elif page == "个股对比":
+        render_stock_compare(market_now(), trend_component(), COLORS)
+    elif page == "资金流":
+        render_flows(st.session_state.get("stock_codes", []))
+    else:
+        codes = st.session_state.get("stock_codes", [])
+        try:
+            quotes = stock_quotes(tuple(codes)) if codes else {}
+        except Exception:
+            quotes = {}
+        render_research(codes, quotes, etfs, market_now())
 
 
 if __name__ == "__main__":
