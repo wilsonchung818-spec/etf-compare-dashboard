@@ -2,12 +2,14 @@
 
 from datetime import date, datetime, time, timedelta, timezone
 from math import isfinite
+import importlib
 import json
 import re
 from html import escape
 from pathlib import Path
 from fund_metadata import directory, lookup
-from stock_dashboard import render_stock_compare, render_flows, render_research, stock_quotes
+import stock_dashboard
+from stock_dashboard import render_stock_compare, render_research, stock_quotes
 
 import pandas as pd  # Streamlit 自带依赖，无需额外安装。
 import streamlit as st
@@ -564,7 +566,12 @@ def main():
     elif page == "个股对比":
         render_stock_compare(market_now(), trend_component(), COLORS)
     elif page == "资金流入流出":
-        render_flows()
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 2:
+            importlib.reload(stock_dashboard)
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 2:
+            stock_dashboard.render_flows()
+        else:
+            st.info("资金流模块正在更新，请稍后刷新。")
     else:
         codes = st.session_state.get("stock_codes", [])
         try:

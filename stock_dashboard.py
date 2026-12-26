@@ -10,6 +10,9 @@ import streamlit as st
 from ashare_data import get_stock_history, get_stock_quotes, get_etf_quotes
 
 
+FLOW_DATA_VERSION = 2
+
+
 def read_json(url, params):
     request = Request(url + "?" + urlencode(params), headers={
         "User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"})
