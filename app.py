@@ -9,7 +9,7 @@ from html import escape
 from pathlib import Path
 from fund_metadata import directory, lookup
 import stock_dashboard
-from stock_dashboard import render_stock_compare, render_research, stock_quotes
+from stock_dashboard import render_research, stock_quotes
 
 import pandas as pd  # Streamlit 自带依赖，无需额外安装。
 import streamlit as st
@@ -545,6 +545,8 @@ def main():
     [data-testid="stCaptionContainer"] p {font-size:10px;line-height:1.4;}
     @media(max-width:600px) {
       [data-testid="stMainBlockContainer"] {padding:4rem .65rem .8rem;}
+      [role="radiogroup"] {flex-wrap:wrap!important;gap:5px 10px!important;}
+      [data-testid="stDataFrame"] {max-width:100%;overflow:hidden;}
       .st-key-performance,.st-key-returns {padding:12px 9px!important;border-radius:14px!important;}
       .app-heading {font-size:23px;} .app-heading span {font-size:9px;}
       .section-heading {font-size:14px;}
@@ -564,11 +566,13 @@ def main():
     if page == "ETF对比":
         render_dashboard(etfs)
     elif page == "个股对比":
-        render_stock_compare(market_now(), trend_component(), COLORS)
-    elif page == "资金流入流出":
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 2:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 3:
             importlib.reload(stock_dashboard)
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 2:
+        stock_dashboard.render_stock_compare(market_now(), trend_component(), COLORS)
+    elif page == "资金流入流出":
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 3:
+            importlib.reload(stock_dashboard)
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 3:
             stock_dashboard.render_flows()
         else:
             st.info("资金流模块正在更新，请稍后刷新。")
