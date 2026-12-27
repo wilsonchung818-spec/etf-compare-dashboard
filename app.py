@@ -505,7 +505,7 @@ def render_dashboard(etfs=ETFS):
 
 
 def main():
-    st.set_page_config(page_title="ETF自选对比", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
+    st.set_page_config(page_title="股票基金决策分析", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
     st.html("""<style>
     html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"] {overflow-x:hidden;max-width:100%;}
     [data-testid="stAppViewContainer"] {background:#f4f6fa;}
@@ -559,20 +559,20 @@ def main():
     </style>""")
     if "pending_visible" in st.session_state:
         st.session_state.etf_visible = st.session_state.pop("pending_visible")
-    st.html('<div class="app-heading">ETF自选对比<span>MARKET WATCH</span></div>')
+    st.html('<div class="app-heading">股票基金决策分析</div>')
     page = st.radio("分析页面", ["ETF对比", "个股对比", "资金流入流出", "基本面与新闻"],
                     horizontal=True, label_visibility="collapsed")
     etfs = manage_etfs() if page in ("ETF对比", "基本面与新闻") else []
     if page == "ETF对比":
         render_dashboard(etfs)
     elif page == "个股对比":
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 3:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 4:
             importlib.reload(stock_dashboard)
         stock_dashboard.render_stock_compare(market_now(), trend_component(), COLORS)
     elif page == "资金流入流出":
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 3:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 4:
             importlib.reload(stock_dashboard)
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 3:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 4:
             stock_dashboard.render_flows()
         else:
             st.info("资金流模块正在更新，请稍后刷新。")

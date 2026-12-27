@@ -4,22 +4,83 @@ from html import escape
 from urllib.parse import urlencode, urlparse
 from urllib.request import Request, urlopen
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 import json
 import re
+import time
 
 import streamlit as st
 from ashare_data import get_stock_history, get_stock_quotes, get_etf_quotes
 
 
-FLOW_DATA_VERSION = 3
+FLOW_DATA_VERSION = 4
 BEIJING = timezone(timedelta(hours=8))
+FLOW_BACKUP = Path(__file__).with_name("flow_fallback.json")
+STOCK_BACKUP = Path(__file__).with_name("stock_directory_fallback.json")
 
 
 def read_json(url, params):
     request = Request(url + "?" + urlencode(params), headers={
         "User-Agent": "Mozilla/5.0", "Referer": "https://quote.eastmoney.com/"})
-    with urlopen(request, timeout=7) as response:
-        return json.loads(response.read().decode("utf-8-sig"))
+    for attempt in range(3):
+        try:
+            with urlopen(request, timeout=8) as response:
+                return json.loads(response.read().decode("utf-8-sig"))
+        except (OSError, ValueError):
+            if attempt == 2:
+                raise
+            time.sleep(0.3 * (attempt + 1))
+
+
+def read_flow_backup():
+    try:
+        backup = json.loads(FLOW_BACKUP.read_text(encoding="utf-8"))
+        if (re.fullmatch(r"\d{8}", backup.get("day", "")) and
+                isinstance(backup.get("items"), list) and backup["items"]):
+            return backup
+    except (OSError, ValueError, TypeError):
+        pass
+    return None
+
+
+def read_stock_backup():
+    try:
+        return json.loads(STOCK_BACKUP.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_flow_backup(day, items):
+    try:
+        old = read_flow_backup() or {}
+        histories = old.get("histories", {}) if isinstance(old.get("histories"), dict) else {}
+        FLOW_BACKUP.write_text(json.dumps({"day": day, "items": items,
+                                            "histories": histories,
+                                            "changes": old.get("changes", {}) if old.get("day") == day else {}},
+                                           ensure_ascii=False),
+                               encoding="utf-8")
+    except OSError:
+        pass
+
+
+def write_flow_history(code, rows):
+    try:
+        old = read_flow_backup()
+        if old:
+            old.setdefault("histories", {})[code] = rows
+            FLOW_BACKUP.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def write_flow_changes(day, changes):
+    try:
+        old = read_flow_backup()
+        if old and old["day"] == day and changes:
+            old["changes"] = changes
+            FLOW_BACKUP.write_text(json.dumps(old, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass
 
 
 def secid(code):
@@ -123,38 +184,48 @@ def stock_catalog():
         if payload.get("code") != 200:
             raise ValueError("股票目录服务返回异常")
         return payload.get("data") or {}
-    first = fetch(1)
-    pages = min(14, (int(first.get("total") or 0) + 499) // 500)
-    results = [first]
-    if pages > 1:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            results.extend(pool.map(fetch, range(2, pages + 1)))
-    items = [{"code": str(x.get("stock_code", ""))[:6],
-              "name": str(x.get("stock_name", ""))}
-             for data in results for x in data.get("records") or []
-             if re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", str(x.get("stock_code", "")))]
-    return {x["code"]: x for x in items}
+    try:
+        first = fetch(1)
+        pages = min(14, (int(first.get("total") or 0) + 499) // 500)
+        results = [first]
+        if pages > 1:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                results.extend(pool.map(fetch, range(2, pages + 1)))
+        items = [{"code": str(x.get("stock_code", ""))[:6],
+                  "name": str(x.get("stock_name", ""))}
+                 for data in results for x in data.get("records") or []
+                 if re.fullmatch(r"\d{6}\.(SH|SZ|BJ)", str(x.get("stock_code", "")))]
+        if not items:
+            raise ValueError("股票目录为空")
+        return {x["code"]: x for x in items}
+    except Exception:
+        return read_stock_backup().get("stocks", {})
 
 
 @st.cache_data(ttl=300, show_spinner=False)
 def board_constituents(code):
     """板块成员由公开目录给出；股票涨跌幅仍由 ashare-data-lite 行情计算。"""
-    members = []
-    page = 1
-    while True:
-        payload = read_json(
-            "https://market.ft.tech/gateway/api/v1/market/data/eastmoney-board-constituents",
-            {"board_code": code, "page": page, "page_size": 500})
-        if payload.get("code") != 200:
-            raise ValueError("行业成分股服务返回异常")
-        data = payload.get("data") or {}
-        records = data.get("records") or []
-        members.extend({"code": str(x["stock_code"]), "name": str(x["stock_name"])}
-                       for x in records if x.get("stock_code") and x.get("stock_name"))
-        if page * 500 >= int(data.get("total") or 0) or not records:
-            break
-        page += 1
-    return members
+    try:
+        members = []
+        page = 1
+        while True:
+            payload = read_json(
+                "https://market.ft.tech/gateway/api/v1/market/data/eastmoney-board-constituents",
+                {"board_code": code, "page": page, "page_size": 500})
+            if payload.get("code") != 200:
+                raise ValueError("行业成分股服务返回异常")
+            data = payload.get("data") or {}
+            records = data.get("records") or []
+            members.extend({"code": str(x["stock_code"]), "name": str(x["stock_name"])}
+                           for x in records if x.get("stock_code") and x.get("stock_name"))
+            if page * 500 >= int(data.get("total") or 0) or not records:
+                break
+            page += 1
+        if not members:
+            raise ValueError("行业成员为空")
+        return members
+    except Exception:
+        return read_stock_backup().get("members", {}).get(code, [])
 
 
 def board_stocks(code, ascending=False):
@@ -212,7 +283,7 @@ def market_open(now):
 
 
 @st.fragment(run_every=3)
-def render_stock_live(selected):
+def render_stock_live(selected, names):
     now = datetime.now(BEIJING)
     try:
         quotes = stock_quotes(tuple(selected))
@@ -223,21 +294,20 @@ def render_stock_live(selected):
     window = (min(stamps).strftime("%m-%d %H:%M:%S") + " ～ " +
               max(stamps).strftime("%m-%d %H:%M:%S")) if stamps else "暂无"
     status = "盘中每3秒检查" if market_open(now) else "休市，保留最近报价"
-    st.caption(f"行情时间（北京）：{window} · {status}")
+    st.caption(f"数据时间（北京）{window}　北京时间 {now:%m-%d %H:%M:%S} · {status}")
     rows = []
     for code in selected:
         quote = quotes.get(code)
         pct = ((quote.last / quote.prev_close - 1) * 100
                if quote and quote.last and quote.prev_close else None)
         stamp = stock_quote_stamp(quote) if quote else None
-        rows.append({"代码": code, "名称": quote.name or code if quote else code,
+        rows.append({"代码": code, "名称": names.get(code) or (quote.name or code if quote else code),
                      "最新涨跌幅": f"{pct:+.2f}%" if pct is not None else "—",
                      "行情时间(北京)": stamp.strftime("%m-%d %H:%M:%S") if stamp else "—"})
     st.dataframe(rows, hide_index=True, width="stretch")
 
 
 def render_stock_compare(now, chart_component, colors):
-    st.caption("先选行业，再批量选择股票；也可输入部分代码或名称。")
     try:
         catalog = stock_catalog()
     except Exception:
@@ -246,54 +316,68 @@ def render_stock_compare(now, chart_component, colors):
     try:
         industry_day = latest_sector_day()
         industries = sector_snapshot(industry_day, 1)
+        if not industries:
+            raise ValueError("行业目录为空")
     except Exception:
-        industries = []
+        industries = read_stock_backup().get("industries", [])
     industry_by_code = {x["code"]: x["name"] for x in industries}
-    board_code = st.selectbox("一级：行业", [""] + list(industry_by_code),
-                              format_func=lambda c: industry_by_code.get(c, "请选择行业"))
+    board_code = st.session_state.get("stock_picker_board", "")
     members = {}
     if board_code:
         try:
             members = {x["code"]: x["name"] for x in board_constituents(board_code)}
         except Exception:
             st.caption("该行业的股票目录暂不可用，请使用名称或代码搜索。")
-    suffix = lambda c: ".SH" if c.startswith("6") else ".BJ" if c.startswith(("4", "8", "9")) else ".SZ"
-    choices = st.multiselect("二级：股票", list(members),
-                             format_func=lambda c: f'{industry_by_code.get(board_code, "行业")}-{members[c]} {c}{suffix(c)}',
-                             placeholder="输入股票名称或代码，可多选",
-                             key="stock_picks_" + board_code)
-    raw = st.text_input("补充搜索代码或名称", placeholder="例如：贵州茅台、600519, 000001")
-    found = list(choices)
-    terms = [x for x in re.split(r"[\s,，;；]+", raw.strip()) if x]
-    unresolved = []
     lookup = {**catalog, **{c: {"name": n} for c, n in members.items()}}
-    for term in terms:
-        matches = [c for c, item in lookup.items()
-                   if term in c or term.casefold() in item["name"].casefold()]
-        if matches:
-            option = st.selectbox("匹配：" + term, matches[:30],
-                                  format_func=lambda c: f'{lookup[c]["name"]} {c}{suffix(c)}',
-                                  key="stock_match_" + term)
-            found.append(option)
-        elif re.fullmatch(r"\d{6}", term):
-            found.append(term)
+    sector_options = ["sector:" + c for c in industry_by_code]
+    member_codes = sorted(members, key=lambda c: (members[c], c))
+    other_codes = sorted((c for c in lookup if c not in members),
+                         key=lambda c: (lookup[c]["name"], c))
+    options = sector_options + ["stock:" + c for c in member_codes + other_codes]
+    def picker_label(option):
+        kind, code = option.split(":", 1)
+        if kind == "sector":
+            return "行业 · " + industry_by_code[code]
+        name = lookup[code]["name"]
+        return ("    " if code in members else "") + code + " " + name
+    generation = st.session_state.get("stock_picker_generation", 0)
+    pick = st.selectbox("选择股票代码", options, index=None, format_func=picker_label,
+                        placeholder="先选行业，或搜索股票名称/代码",
+                        key=f"stock_picker_{generation}")
+    if pick:
+        kind, code = pick.split(":", 1)
+        st.session_state.stock_picker_generation = generation + 1
+        if kind == "sector":
+            st.session_state.stock_picker_board = code
         else:
-            unresolved.append(term)
-    if unresolved:
-        st.caption("未匹配：" + "、".join(unresolved))
-    codes = st.session_state.setdefault("stock_codes", [])
-    if st.button("加入对比", key="stock_add", disabled=not found):
-        new_codes = [c for c in found if c not in codes]
-        st.session_state.stock_codes = list(dict.fromkeys(codes + found))[:20]
-        st.session_state.stock_visible = list(dict.fromkeys(
-            st.session_state.get("stock_visible", codes) + new_codes))[:20]
-        labels = st.session_state.setdefault("stock_labels", {})
-        labels.update({c: lookup[c]["name"] for c in found if c in lookup})
+            codes = st.session_state.setdefault("stock_codes", [])
+            if code not in codes:
+                st.session_state.stock_codes = (codes + [code])[:20]
+            visible = st.session_state.get("stock_visible", codes)
+            if code not in visible:
+                st.session_state.stock_visible = visible + [code]
+            st.session_state.setdefault("stock_labels", {})[code] = lookup[code]["name"]
         st.rerun()
+    if board_code:
+        st.caption("当前行业：" + industry_by_code.get(board_code, board_code) + " · 也可直接搜索全市场股票")
+    codes = st.session_state.setdefault("stock_codes", [])
     codes = st.session_state.stock_codes
     labels = st.session_state.get("stock_labels", {})
+    names = {}
+    for code in codes:
+        saved = labels.get(code)
+        listed = catalog.get(code, {}).get("name")
+        names[code] = saved if saved and saved != code else (listed or code)
+    unknown = [code for code in codes if names[code] == code]
+    if unknown:
+        try:
+            for code, quote in stock_quotes(tuple(unknown)).items():
+                if quote and quote.name:
+                    names[code] = quote.name
+        except Exception:
+            pass
     selected = st.multiselect("需要显示的个股", codes, default=codes,
-                              format_func=lambda c: f'{labels.get(c, catalog.get(c, {}).get("name", c))} {c}',
+                              format_func=lambda c: f'{names[c]} {c}',
                               key="stock_visible")
     if not selected:
         st.info("添加并勾选个股后显示对比。")
@@ -302,7 +386,7 @@ def render_stock_compare(now, chart_component, colors):
                      "3个月": 60, "6个月": 120, "1年": 240,
                      "3年": 720, "5年": 1200}
     period = st.radio("个股对比区间", list(period_counts), horizontal=True)
-    render_stock_live(selected)
+    render_stock_live(selected, names)
     if period == "当日":
         st.caption("当日为最新价相对昨收的涨跌幅；报价时间以各股票显示为准。")
         return selected, {}
@@ -315,20 +399,17 @@ def render_stock_compare(now, chart_component, colors):
             histories[code] = []
             st.caption(f"{code} 日线暂不可用。")
     days = sorted({d for code in selected for d, _ in histories[code][-count:]})
-    series, summary = [], []
+    series = []
     for i, code in enumerate(selected):
         points = histories[code][-count:]
         base = points[0][1] if len(points) >= count else None
         values = {d: (v / base - 1) * 100 for d, v in points} if base else {}
-        name = labels.get(code, catalog.get(code, {}).get("name", code))
-        series.append({"name": f"{code} {name}", "color": colors[i % len(colors)],
+        name = names[code]
+        series.append({"name": f"{name} {code}", "color": colors[i % len(colors)],
                        "values": [values.get(d) for d in days]})
-        summary.append({"代码": code, "名称": name,
-                        "区间涨跌幅": f"{values[points[-1][0]]:+.2f}%" if base else "—"})
     chart_component(data={"dates": days, "series": series,
                           "identity": "stocks_" + period + "_".join(selected)},
                     key="stock_trend_" + period + "_".join(selected))
-    st.dataframe(summary, hide_index=True, width="stretch")
     return selected, {}
 
 
@@ -412,15 +493,24 @@ def render_flows():
     st.caption("资金流入流出 · 东方财富板块日资金流公开镜像。正数为净流入，负数为净流出；以标注的数据日期为准。")
     period = st.radio("行业资金区间", ["当日", "5日", "10日", "1个月", "3个月"],
                       horizontal=True)
+    fallback = False
     try:
         latest_day = latest_sector_day()
         items = sector_snapshot(latest_day)
-    except Exception as exc:
-        st.warning("行业资金数据服务暂时不可用，请稍后刷新。")
-        return
+        if not items:
+            raise ValueError("行业列表为空")
+        write_flow_backup(latest_day, items)
+    except Exception:
+        backup = read_flow_backup()
+        if not backup:
+            st.warning("行业资金数据源暂时不可用，且尚无有效快照。请稍后刷新。")
+            return
+        latest_day, items, fallback = backup["day"], backup["items"], True
     if not items:
         st.info("最近交易日暂无行业资金流数据。")
         return
+    if fallback:
+        st.warning("数据源暂不可用：以下为最近保存的历史快照，不代表当前行情。")
     st.caption("资金流数据日（北京）：" +
                datetime.strptime(latest_day, "%Y%m%d").date().isoformat() +
                f" · 源站未提供盘中时分秒 · 页面检查（北京）{datetime.now(BEIJING):%m-%d %H:%M:%S}")
@@ -430,8 +520,10 @@ def render_flows():
                                   key="flow_board")
     try:
         history = sector_history(selected_board["code"])
+        if history:
+            write_flow_history(selected_board["code"], history)
     except Exception:
-        history = []
+        history = (read_flow_backup() or {}).get("histories", {}).get(selected_board["code"], [])
     counts = {"当日": 1, "5日": 5, "10日": 10, "1个月": 20, "3个月": 60}
     rows = history[-counts[period]:]
     if rows:
@@ -465,8 +557,12 @@ def render_flows():
     else:
         try:
             changes = sector_changes(latest_day)
+            write_flow_changes(latest_day, changes)
         except Exception:
             changes = {}
+        if not changes:
+            backup = read_flow_backup() or {}
+            changes = backup.get("changes", {}) if backup.get("day") == latest_day else {}
         flow_tiles([{**x, "change": changes.get(x["code"])} for x in items],
                    "最近交易日 · 全部行业")
         try:
