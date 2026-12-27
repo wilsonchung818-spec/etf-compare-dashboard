@@ -566,13 +566,13 @@ def main():
     if page == "ETF对比":
         render_dashboard(etfs)
     elif page == "个股对比":
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 4:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 5:
             importlib.reload(stock_dashboard)
         stock_dashboard.render_stock_compare(market_now(), trend_component(), COLORS)
     elif page == "资金流入流出":
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 4:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 5:
             importlib.reload(stock_dashboard)
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 4:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 5:
             stock_dashboard.render_flows()
         else:
             st.info("资金流模块正在更新，请稍后刷新。")

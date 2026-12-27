@@ -13,7 +13,7 @@ import streamlit as st
 from ashare_data import get_stock_history, get_stock_quotes, get_etf_quotes
 
 
-FLOW_DATA_VERSION = 4
+FLOW_DATA_VERSION = 5
 BEIJING = timezone(timedelta(hours=8))
 FLOW_BACKUP = Path(__file__).with_name("flow_fallback.json")
 STOCK_BACKUP = Path(__file__).with_name("stock_directory_fallback.json")
@@ -283,7 +283,7 @@ def market_open(now):
 
 
 @st.fragment(run_every=3)
-def render_stock_live(selected, names):
+def render_stock_live(selected, names, period_returns=None):
     now = datetime.now(BEIJING)
     try:
         quotes = stock_quotes(tuple(selected))
@@ -294,17 +294,28 @@ def render_stock_live(selected, names):
     window = (min(stamps).strftime("%m-%d %H:%M:%S") + " ～ " +
               max(stamps).strftime("%m-%d %H:%M:%S")) if stamps else "暂无"
     status = "盘中每3秒检查" if market_open(now) else "休市，保留最近报价"
-    st.caption(f"数据时间（北京）{window}　北京时间 {now:%m-%d %H:%M:%S} · {status}")
+    source = "最新报价时间" if period_returns is not None else "数据时间"
+    detail = " · 区间数值按日线计算" if period_returns is not None else ""
+    st.caption(f"{source}（北京）{window}　北京时间 {now:%m-%d %H:%M:%S} · {status}{detail}")
     rows = []
-    for code in selected:
+    for position, code in enumerate(selected):
         quote = quotes.get(code)
-        pct = ((quote.last / quote.prev_close - 1) * 100
-               if quote and quote.last and quote.prev_close else None)
         stamp = stock_quote_stamp(quote) if quote else None
-        rows.append({"代码": code, "名称": names.get(code) or (quote.name or code if quote else code),
-                     "最新涨跌幅": f"{pct:+.2f}%" if pct is not None else "—",
-                     "行情时间(北京)": stamp.strftime("%m-%d %H:%M:%S") if stamp else "—"})
-    st.dataframe(rows, hide_index=True, width="stretch")
+        if period_returns is None:
+            pct = ((quote.last / quote.prev_close - 1) * 100
+                   if quote and quote.last and quote.prev_close else None)
+            data_time = stamp.strftime("%m-%d %H:%M:%S") if stamp else "—"
+        else:
+            pct, data_time = period_returns.get(code, (None, "—"))
+        time_label = "数据截止日" if period_returns is not None else "行情时间(北京)"
+        row = {"代码": code, "名称": names.get(code) or (quote.name or code if quote else code),
+               "区间累计涨跌幅": f"{pct:+.2f}%" if pct is not None else "—",
+               time_label: data_time}
+        rows.append((pct, position, row))
+    rows.sort(key=lambda item: (item[0] is None,
+                                -item[0] if item[0] is not None else 0,
+                                item[1]))
+    st.dataframe([row for _, _, row in rows], hide_index=True, width="stretch")
 
 
 def render_stock_compare(now, chart_component, colors):
@@ -386,9 +397,8 @@ def render_stock_compare(now, chart_component, colors):
                      "3个月": 60, "6个月": 120, "1年": 240,
                      "3年": 720, "5年": 1200}
     period = st.radio("个股对比区间", list(period_counts), horizontal=True)
-    render_stock_live(selected, names)
     if period == "当日":
-        st.caption("当日为最新价相对昨收的涨跌幅；报价时间以各股票显示为准。")
+        render_stock_live(selected, names)
         return selected, {}
     count = period_counts[period]
     histories = {}
@@ -400,13 +410,17 @@ def render_stock_compare(now, chart_component, colors):
             st.caption(f"{code} 日线暂不可用。")
     days = sorted({d for code in selected for d, _ in histories[code][-count:]})
     series = []
+    period_returns = {}
     for i, code in enumerate(selected):
         points = histories[code][-count:]
         base = points[0][1] if len(points) >= count else None
         values = {d: (v / base - 1) * 100 for d, v in points} if base else {}
+        period_returns[code] = ((values[points[-1][0]], points[-1][0])
+                                if values else (None, "—"))
         name = names[code]
         series.append({"name": f"{name} {code}", "color": colors[i % len(colors)],
                        "values": [values.get(d) for d in days]})
+    render_stock_live(selected, names, period_returns)
     chart_component(data={"dates": days, "series": series,
                           "identity": "stocks_" + period + "_".join(selected)},
                     key="stock_trend_" + period + "_".join(selected))
