@@ -149,6 +149,7 @@ def manage_etfs():
             items, visible = list(ETFS), [c for c, _ in ETFS]
         st.session_state.etf_items = items
         st.session_state.etf_visible = visible
+        st.session_state.etf_visible_draft = list(visible)
         raw_funds = json.loads(raw).get("funds", {}) if raw else {}
         if not isinstance(raw_funds, dict):
             raw_funds = {}
@@ -202,13 +203,17 @@ def manage_etfs():
                 items[code] = catalog[code]
                 st.session_state.etf_items = list(items.items())
                 st.session_state.etf_funds[code] = chosen or ""
-                if code not in st.session_state.etf_visible:
-                    st.session_state.etf_visible.append(code)
-                save_watchlist()
+                draft = st.session_state.setdefault("etf_visible_draft", list(st.session_state.etf_visible))
+                if code not in draft:
+                    draft.append(code)
         labels = dict(st.session_state.etf_items)
-        st.multiselect("需要显示的ETF", list(labels), key="etf_visible",
-                       format_func=lambda c: watchlist_label(c, labels[c]), on_change=save_watchlist)
-        st.caption("点击 × 取消展示；下拉可重新勾选。收藏完整网址可保存自选与基金选择。")
+        st.multiselect("需要显示的ETF", list(labels), key="etf_visible_draft",
+                       format_func=lambda c: watchlist_label(c, labels[c]))
+        if st.button("确认显示名单", key="confirm_etf_visible", type="primary"):
+            st.session_state.etf_visible = list(st.session_state.etf_visible_draft)
+            save_watchlist()
+            st.rerun()
+        st.caption("勾选或移除后点击确认。同一浏览器会记住选择；跨设备可收藏完整网址。")
         if catalog_error:
             st.caption(catalog_error)
     return tuple((c, n) for c, n in st.session_state.etf_items if c in st.session_state.etf_visible)
@@ -273,7 +278,7 @@ def load_history(today, etfs):
     results, errors = {}, []
     for code, _ in etfs:
         results[code] = {"日线": {}}
-        for label, count, days in (("近1月", 20, 30), ("近3月", 60, 95)):
+        for label, count, days in (("近10天", 10, 20), ("近1月", 20, 30), ("近3月", 60, 95)):
             try:
                 bars = fetch_window(code, today, count, days)
                 results[code][label] = interval_return(bars)
@@ -419,12 +424,13 @@ def choose_snapshot(quote, saved, history, now):
     return max(candidates, key=lambda x: x["stamp"]) if candidates else None
 
 
-def table_html(etfs, history, snapshots):
-    def cell(value):
+def table_html(etfs, history, snapshots, period="近10天"):
+    def cell(value, selected=False):
+        selected_class = ' selected-period' if selected else ''
         if value is None:
-            return '<td>暂无数据</td>'
+            return f'<td class="{selected_class.strip()}">暂无数据</td>'
         color = 'up' if value > 0 else 'down' if value < 0 else ''
-        return f'<td class="{color}">{value:+.2f}%</td>'
+        return f'<td class="{color}{selected_class}">{value:+.2f}%</td>'
     rows = []
     for i, (code, name) in enumerate(etfs):
         snap = snapshots.get(code)
@@ -432,10 +438,14 @@ def table_html(etfs, history, snapshots):
         fund = selected_fund(code)
         fund_line = ('（基金：' + fund['code'] + ' ' + escape(fund['name']) + '）') if fund else '（基金：暂无已核实对应关系）'
         rows.append('<tr><th><span class="fund-dot" style="background:' + COLORS[i % len(COLORS)] + '"></span>' + escape(name) + ' ' + code + '<small class="fund-detail">' + fund_line + '</small></th>' +
-                    cell(history[code]['近1月']) + cell(history[code]['近3月']) +
+                    cell(history[code].get('近10天'), period == '近10天') +
+                    cell(history[code].get('近1月'), period == '近1月') +
+                    cell(history[code].get('近3月'), period == '近3月') +
                     cell(snap['pct'] if snap else None).replace('</td>',
                     '<small>' + stamp + (' · 日线' if snap and snap['source'] == '日线' else '') + '</small></td>') + '</tr>')
-    return '<table class="etf-table"><thead><tr><th>ETF</th><th>近1月</th><th>近3月</th><th>最新涨幅</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table>'
+    headers = ''.join(f'<th class="{"selected-period" if label == period else ""}">{label}</th>'
+                      for label in ('近10天', '近1月', '近3月'))
+    return '<table class="etf-table"><thead><tr><th>ETF</th>' + headers + '<th>最新涨幅</th></tr></thead><tbody>' + ''.join(rows) + '</tbody></table>'
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -475,7 +485,7 @@ def render_dashboard(etfs=ETFS):
     with st.container(border=True, key="performance"):
         st.html('<div class="section-heading">业绩走势<span>区间累计涨跌幅</span></div>')
         chart = st.container()
-        period = st.radio("对比区间", ["近1月", "近3月"], index=0, horizontal=True,
+        period = st.radio("对比区间", ["近10天", "近1月", "近3月"], index=0, horizontal=True,
                           label_visibility="collapsed", key="period")
         live = {c: x['price'] for c, x in snapshots.items() if x and
                 x['stamp'][:10] == now.date().isoformat()}
@@ -488,7 +498,7 @@ def render_dashboard(etfs=ETFS):
             )
     with st.container(border=True, key="returns"):
         st.html('<div class="section-heading">区间表现<span>涨跌幅 · %</span></div>')
-        st.html(table_html(etfs, history, snapshots))
+        st.html(table_html(etfs, history, snapshots, period))
     st.caption("涨幅为场内ETF表现，非联接基金净值收益。行情可能延迟。")
     if st.button("刷新行情", key="refresh_quotes"):
         load_realtime.clear()
@@ -506,6 +516,16 @@ def render_dashboard(etfs=ETFS):
 
 def main():
     st.set_page_config(page_title="股票基金决策分析", page_icon="📈", layout="wide", initial_sidebar_state="collapsed")
+    st.html("""<script>(() => {
+      try {
+        const key = 'etf-dashboard-watchlist-v1';
+        const url = new URL(window.location.href);
+        const current = url.searchParams.get('watchlist');
+        if (current !== null) { localStorage.setItem(key, current); return; }
+        const saved = localStorage.getItem(key);
+        if (saved) { url.searchParams.set('watchlist', saved); window.location.replace(url.toString()); }
+      } catch (_) { /* 浏览器禁用本地存储时仍可使用完整网址保存。 */ }
+    })();</script>""", unsafe_allow_javascript=True)
     st.html("""<style>
     html,body,[data-testid="stAppViewContainer"],[data-testid="stMain"] {overflow-x:hidden;max-width:100%;}
     [data-testid="stAppViewContainer"] {background:#f4f6fa;}
@@ -535,6 +555,7 @@ def main():
     .etf-table tbody tr:last-child>* {border-bottom:0;}
     .etf-table thead {color:#8b97a8;font-size:11px;}
     .etf-table thead th {font-weight:500;}
+    .etf-table .selected-period {background:#f0f6ff;}
     .etf-table small {display:block;font-size:9px;color:#939eae;font-weight:normal;margin-top:3px;}
     .etf-table .fund-detail {line-height:1.5;overflow-wrap:anywhere;}
     .etf-table .up {color:#df4560;font-weight:650;} .etf-table .down {color:#059a87;font-weight:650;}
@@ -552,7 +573,8 @@ def main():
       .section-heading {font-size:14px;}
       .chart-detail-grid {grid-template-columns:1fr;gap:5px;}
       .chart-details {padding:8px;} .chart-detail-row {font-size:10px;}
-      .etf-table {font-size:11px;} .etf-table th,.etf-table td {padding:9px 2px;}
+      .etf-table {font-size:10px;} .etf-table th:first-child {width:35%;}
+      .etf-table th,.etf-table td {padding:9px 2px;}
       .etf-table small {font-size:8px;} .etf-table thead {font-size:10px;}
       .market-status {font-size:9px;}
     }
