@@ -14,7 +14,7 @@ import os
 import streamlit as st
 
 CN = timezone(timedelta(hours=8))
-DETAIL_VERSION = 4
+DETAIL_VERSION = 5
 LOG = logging.getLogger(__name__)
 
 
@@ -227,7 +227,7 @@ def daily(code, period='日'):
 def option(payload, daily_line=False, period='分时'):
     rows=payload if daily_line else payload['points']
     series=[]
-    fields=[('close','收盘价','#f2f6ff')] if daily_line else [('price','成交价格','#f2f6ff'),('average','成交均价','#ffcb24')]
+    fields=[('close','收盘价','#2878e8')] if daily_line else [('price','成交价格','#2878e8'),('average','成交均价','#e3a22f')]
     for field,name,color in fields:
         series.append({'name':name,'type':'line','data':[r[field] for r in rows],
                        'showSymbol':False,'connectNulls':False,
@@ -251,28 +251,28 @@ def option(payload, daily_line=False, period='分时'):
     minimum=math.floor((low-padding)/step)*step
     maximum=math.ceil((high+padding)/step)*step
     ticks=[round(minimum+i*step,2) for i in range(int(round((maximum-minimum)/step))+1)]
-    clean={'color':'#f2f6ff','fontFamily':'Arial, Microsoft YaHei, sans-serif','fontSize':11,
+    clean={'color':'#7286a4','fontFamily':'Arial, Microsoft YaHei, sans-serif','fontSize':11,
            'textBorderWidth':0,'textShadowBlur':0,'hideOverlap':True}
-    result={'animation':False,'backgroundColor':'#0b111d',
+    result={'animation':False,'backgroundColor':'#ffffff',
             'textStyle':clean,'legend':{'data':[s['name'] for s in series[:-1]],'top':4,'textStyle':clean},
             'tooltip':{'trigger':'axis','confine':True,'axisPointer':{'type':'cross'},
-                       'backgroundColor':'#142137','borderColor':'#30415b','textStyle':{'color':'#fff'}},
+                       'backgroundColor':'#ffffff','borderColor':'#dce5f2','textStyle':{'color':'#233852'}},
             'axisPointer':{'link':[{'xAxisIndex':'all'}]},
             'grid':[{'left':64,'right':20,'top':40,'height':'59%'},
                     {'left':64,'right':20,'top':'79%','height':'13%'}],
             'xAxis':[{'type':'category','data':labels,'boundaryGap':False,
                       'axisLabel':{**clean,'interval':max(0,math.ceil(len(rows)/5)-1),'margin':14},
-                      'axisLine':{'lineStyle':{'color':'#30415b'}},'axisTick':{'show':False}}],
+                      'axisLine':{'lineStyle':{'color':'#dce5f2'}},'axisTick':{'show':False}}],
             'yAxis':[{'type':'value','min':round(minimum,2),'max':round(maximum,2),'interval':step,
                       'axisLabel':{'show':False},'axisLine':{'show':False},'axisTick':{'show':False},
-                      'splitLine':{'lineStyle':{'color':'#213049','type':'dashed'}}},
+                      'splitLine':{'lineStyle':{'color':'#dce5f2','type':'dashed'}}},
                      {'type':'value','gridIndex':1,'splitNumber':2,'axisLabel':{**clean,'fontSize':10},
                       'splitLine':{'show':False}}],
             'series':series}
     result['xAxis'].append({'type':'category','gridIndex':1,'data':labels,'axisLabel':{'show':False}})
     # 原生ECharts graphic坐标锚定网格，显示无描边的价格刻度。
     result['graphic']=[{'type':'text','left':6,'top':f'{10+(maximum-value)/(maximum-minimum or 1)*59:.2f}%',
-                        'silent':True,'style':{'text':f'{value:.2f}','fill':'#f2f6ff',
+                        'silent':True,'style':{'text':f'{value:.2f}','fill':'#7286a4',
                         'font':'11px Arial','textAlign':'right','textVerticalAlign':'middle'}} for value in ticks]
     return result
 
@@ -348,7 +348,7 @@ def comparison_option(series,names,period):
     first=next(iter(series.values()))
     dummy=[{'time':t,'close':first.get(t),'volume':None} for t in dates]
     result=option(dummy,True,period)
-    colors=['#f2f6ff','#55e5d0','#5ca6ff','#ffcb24','#a68afa','#ff727a','#6fd6ff','#a6df86']
+    colors=['#2878e8','#08a6a6','#9363d7','#e3a22f','#e76b86','#637994','#27a5c4','#b59521']
     result['series']=[{'name':f'{names.get(c,c)} {c}','type':'line',
                        'data':[values.get(t) for t in dates],'showSymbol':False,'connectNulls':False,
                        'lineStyle':{'width':2,'color':colors[i%len(colors)]},
@@ -356,7 +356,7 @@ def comparison_option(series,names,period):
                       for i,(c,values) in enumerate(series.items())]
     result['legend']['data']=[r['name'] for r in result['series']]
     result['legend']['type']='scroll'
-    result['legend']['pageTextStyle']={'color':'#fff'}
+    result['legend']['pageTextStyle']={'color':'#233852'}
     result['xAxis']=result['xAxis'][:1]
     # 分时日期标签需要保留时分，不沿用日线的月日标签。
     result['xAxis'][0]['data']=[t[11:16] if period=='分时' else
@@ -371,8 +371,8 @@ def comparison_option(series,names,period):
     minimum=math.floor((lo-pad)/step)*step; maximum=math.ceil((hi+pad)/step)*step
     result['yAxis']=result['yAxis'][:1]
     result['yAxis'][0].update(min=round(minimum,2),max=round(maximum,2),interval=step,
-                            name='累计涨跌幅（%）',nameTextStyle={'color':'#f2f6ff'},
-                            axisLabel={'show':True,'color':'#f2f6ff','fontSize':11,
+                            name='累计涨跌幅（%）',nameTextStyle={'color':'#7286a4'},
+                            axisLabel={'show':True,'color':'#7286a4','fontSize':11,
                                        'formatter':'{value}%','textBorderWidth':0})
     result.pop('graphic',None)
     return result

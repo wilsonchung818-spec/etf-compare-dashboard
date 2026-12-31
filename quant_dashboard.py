@@ -10,7 +10,7 @@ import streamlit as st
 
 CN = timezone(timedelta(hours=8))
 API = "https://fuyao.aicubes.cn"
-UI_VERSION = 9
+UI_VERSION = 10
 
 
 def api_key():
@@ -83,14 +83,14 @@ def render(catalog=None, saved_codes=None):
     import hashlib
     import importlib
     import quant_ui
-    if getattr(quant_ui, 'UI_VERSION', 0) != 3:
+    if getattr(quant_ui, 'UI_VERSION', 0) != 4:
         importlib.reload(quant_ui)
     st.html("<style>" + Path(__file__).with_name("quant_ui.css").read_text(encoding="utf-8") + "</style>")
     tab = st.radio("驾驶舱视图", ["选股", "盯盘", "个股行情", "指标"], horizontal=True,
                    key="quant_tab", label_visibility="collapsed")
     if tab == '个股行情':
         import stock_detail
-        if getattr(stock_detail, 'DETAIL_VERSION', 0) != 4:
+        if getattr(stock_detail, 'DETAIL_VERSION', 0) != 5:
             importlib.reload(stock_detail)
         st.html('<div class="quant-app"></div>')
         stock_detail.render(catalog or {}, saved_codes or [])

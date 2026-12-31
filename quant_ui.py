@@ -3,8 +3,8 @@ from html import escape
 from math import cos, sin, pi
 from collections import Counter
 
-COLORS = ['#55e5d0', '#5ca6ff', '#ffcb24', '#a68afa', '#2bc99a']
-UI_VERSION = 3
+COLORS = ['#2878e8', '#08a6a6', '#9363d7', '#e3a22f', '#e76b86']
+UI_VERSION = 4
 
 
 def e(value):
@@ -63,10 +63,10 @@ def radar(codes, metrics, names):
     svg = '<svg viewBox="0 0 300 280" class="radar" role="img" aria-label="五维评分雷达图">'
     for radius in [25, 50, 75, 100]:
         pts = ' '.join(f'{x:.1f},{y:.1f}' for x,y in (point(i,radius) for i in range(5)))
-        svg += f'<polygon points="{pts}" fill="none" stroke="#ffffff0c"/>'
+        svg += f'<polygon points="{pts}" fill="none" stroke="#e1e9f4"/>'
     for i, label in enumerate(axes):
         x,y=point(i,100); tx,ty=point(i,124)
-        svg += f'<line x1="145" y1="140" x2="{x}" y2="{y}" stroke="#ffffff0b"/><text x="{tx}" y="{ty}" text-anchor="middle" fill="#8092ac" font-size="12">{label}</text>'
+        svg += f'<line x1="145" y1="140" x2="{x}" y2="{y}" stroke="#e7edf5"/><text x="{tx}" y="{ty}" text-anchor="middle" fill="#8092ac" font-size="12">{label}</text>'
     legends=''
     for j,c in enumerate(codes[:2]):
         m=metrics[c]
@@ -89,12 +89,12 @@ def distribution(codes, industries):
         arcs+=f'<circle cx="95" cy="95" r="67" fill="none" stroke="{color}" stroke-width="17" pathLength="100" stroke-dasharray="{fraction*100-.6:.2f} {100-fraction*100+.6:.2f}" stroke-dashoffset="{-offset:.2f}" transform="rotate(-90 95 95)"/>'
         offset+=fraction*100
         legend+=f'<div><i style="background:{color}"></i>{e(name)}<b>{n}</b></div>'
-    return f'<div class="donut-layout"><svg viewBox="0 0 190 190" role="img" aria-label="行业分布">{arcs}<text x="95" y="93" text-anchor="middle" fill="#eef3fc" font-size="27" font-weight="650">{total}</text><text x="95" y="116" text-anchor="middle" fill="#6d809b" font-size="11">入选</text></svg><div class="chart-legend">{legend}</div></div>'
+    return f'<div class="donut-layout"><svg viewBox="0 0 190 190" role="img" aria-label="行业分布">{arcs}<text x="95" y="93" text-anchor="middle" fill="#233852" font-size="27" font-weight="650">{total}</text><text x="95" y="116" text-anchor="middle" fill="#6d809b" font-size="11">入选</text></svg><div class="chart-legend">{legend}</div></div>'
 
 
 def gauge(value=None):
     # 公开数据缺失时保留仪表外观，指针不指向虚构值。
-    return '<div class="gauge"><svg viewBox="0 0 300 165" role="img" aria-label="市场情绪温度暂无数据"><path d="M35 140 A115 115 0 0 1 265 140" fill="none" stroke="#ffffff0b" stroke-width="12" stroke-linecap="round"/><text x="150" y="125" text-anchor="middle" fill="#eef3fc" font-size="40" font-weight="650">—</text><text x="150" y="155" text-anchor="middle" fill="#70819a" font-size="11">暂无全市场情绪数据</text></svg></div>'
+    return '<div class="gauge"><svg viewBox="0 0 300 165" role="img" aria-label="市场情绪温度暂无数据"><path d="M35 140 A115 115 0 0 1 265 140" fill="none" stroke="#e7edf5" stroke-width="12" stroke-linecap="round"/><text x="150" y="125" text-anchor="middle" fill="#233852" font-size="40" font-weight="650">—</text><text x="150" y="155" text-anchor="middle" fill="#70819a" font-size="11">暂无全市场情绪数据</text></svg></div>'
 
 
 def progress_rows(rows):
@@ -117,7 +117,7 @@ def selection(selected, names, metrics, bars, current, industries, scan=None, pr
         score=metrics[c]['分数']
         rows3.append([f'<small class="rank">{i+1:02}</small>'+stock(c,names)+f'<small class="signal">{e(industries.get(c,"未分类"))} · {metrics[c]["涨跌序列"]} 日序列</small>',f'<b>{score:.1f}</b><div class="score-bar"><i style="width:{score}%"></i></div>'])
     counts=([scan[k] for k in ('universe','eligible','signals','scored','chosen')] if scan else [len(selected),len(usable),len(set(falling+rising)),len(chosen),len(chosen[:20])])
-    funnel=''.join(f'<div class="funnel-row" style="width:{100-i*8}%;background:rgba(85,229,208,{.06+i*.055})"><span>{label}</span><b>{n}</b></div>' for i,(label,n) in enumerate(zip(['全市场标的','非ST / 满60日 / 日均成交额≥1亿','规则信号触发','评分 ≥ 60','自动盯盘（最多20）'],counts)))
+    funnel=''.join(f'<div class="funnel-row" style="width:{100-i*8}%;background:rgba(40,120,232,{.06+i*.055})"><span>{label}</span><b>{n}</b></div>' for i,(label,n) in enumerate(zip(['全市场标的','非ST / 满60日 / 日均成交额≥1亿','规则信号触发','评分 ≥ 60','自动盯盘（最多20）'],counts)))
     cards=panel(1,'连续下跌 · 超跌反转',table(['标的','连跌','20日涨跌幅','综合分'],rows1),f'命中 {len(falling)} 只')
     cards+=panel(2,'连续上涨 · 趋势延续',table(['标的','连涨','20日涨幅','状态'],rows2),'3日 / 5日 / 10日')
     cards+=panel(3,'综合评分 · 今日 Top 6',table(['标的 / 信号','评分'],rows3),'可用指标简化评分')
@@ -140,7 +140,7 @@ def monitor(selected,names,metrics,bars,current,industries):
             alerts.append((c,f'{m["涨跌序列"]} 日连续上涨', '关注趋势 · 日线条件','red'))
     top=kpi('监控标的',str(len(selected)),'全市场规则自动生成')+kpi('当前条件命中',str(len(alerts)),'快照条件 / 日线条件')+kpi('组合仓位','—','未连接持仓数据')+kpi('组合浮盈','—','未连接持仓成本')+kpi('情绪温度','—','全市场数据暂缺')
     al=''.join(f'<div class="alert-row"><small>观察</small><div>{stock(c,names)}<span> · {text}</span><p class="{cls}">→ {action}</p></div></div>' for c,text,action,cls in alerts[:6]) or empty('当前未触发观察条件')
-    watch=table(['标的','现价','今日','20日形态'],[[stock(c,names),val(current.get(c,{}).get('price')),pct(current.get(c,{}).get('pct')),spark(bars.get(c,[]), '#ff646b' if (current.get(c,{}).get('pct') or 0)>0 else '#55e5d0')] for c in selected[:8]])
+    watch=table(['标的','现价','今日','20日形态'],[[stock(c,names),val(current.get(c,{}).get('price')),pct(current.get(c,{}).get('pct')),spark(bars.get(c,[]), '#df4560' if (current.get(c,{}).get('pct') or 0)>0 else '#08a6a6')] for c in selected[:8]])
     emotion=gauge()+'<div class="mini-stats"><span>涨停 <b>—</b></span><span>炸板 <b>—</b></span><span>晋级率 <b>—</b></span></div>'+empty('连板天梯待接入','暂不以自选池推算全市场')
     mid=panel(1,'实时观察',al,'最快1秒检查 · 自动退避')+panel(2,'自动盯盘池',watch,'现价 / 今日 / 20日形态')+panel(3,'情绪 · 天梯',emotion,'全市场数据待接入')
     by_sector={}
@@ -170,7 +170,7 @@ def indicator_page():
     def weights(label,values):
         return '<div class="weights"><p>'+label+'<small>'+' · '.join(map(str,values))+'</small></p><div>'+''.join(f'<i style="width:{v}%;background:{COLORS[i]}"></i>' for i,v in enumerate(values))+'</div></div>'
     left=panel(1,'两套权重',weights('趋势延续线',[30,25,10,20,15])+weights('超跌反转线',[15,20,30,15,20]),'目标设计 · 非当前简化评分')
-    right=panel(2,'评分 → 观察分层',''.join(f'<div class="action-row"><span>{a}</span><b style="color:{color}">{b}</b></div>' for a,b,color in [('≥ 80 · 强关注','重点核验信号','#ff646b'),('70–80 · 关注','观察趋势确认','#ffcb24'),('60–70 · 观察','加入观察清单','#55e5d0'),('< 60 · 低分','暂不入选','#6f819b')]),'研究排序，不构成仓位建议')
+    right=panel(2,'评分 → 观察分层',''.join(f'<div class="action-row"><span>{a}</span><b style="color:{color}">{b}</b></div>' for a,b,color in [('≥ 80 · 强关注','重点核验信号','#df4560'),('70–80 · 关注','观察趋势确认','#b77d09'),('60–70 · 观察','加入观察清单','#08a6a6'),('< 60 · 低分','暂不入选','#6f819b')]),'研究排序，不构成仓位建议')
     return '<div class="kpis">'+top+'</div><div class="dimensions">'+cols+'</div><div class="panels two">'+left+right+'</div>'
 
 
@@ -185,6 +185,6 @@ def page(tab, selected, names, metrics, bars, current, industries, data_time, so
     scope = f"全市场 {scan['universe']} 只 · 过滤后 {scan['eligible']} 只 · 自动盯盘 {scan['chosen']} 只" if scan else f'规则候选 {len(selected)} 只'
     if preview:
         scope = f"10日真实数据预览 · 覆盖 {scan['history']} 只 · 连涨连跌观察 {len(selected)} 只 · 正式过滤未完成"
-        freshness += '<div class="freshness" style="color:#ffcb24">最近10日预览 · 完整历史正在补齐；20/60日指标与正式入选结果尚未就绪</div>'
+        freshness += '<div class="freshness" style="color:#b77d09">最近10日预览 · 完整历史正在补齐；20/60日指标与正式入选结果尚未就绪</div>'
     footer=f'<footer><span>统计范围：{scope} · 日线截止 {day} · {e(hist_source)} · 不复权</span><span>缺失字段显示 — · 无演示数据</span></footer>'
     return '<div class="quant-app">'+freshness+header+body+footer+'</div>'
