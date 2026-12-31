@@ -12,6 +12,7 @@ from ashare_data import get_stock_history, get_stock_quotes
 CN = timezone(timedelta(hours=8))
 API = "https://fuyao.aicubes.cn"
 DEFAULT = ("002638", "300417", "300768", "000333", "600519", "000001")
+UI_VERSION = 2
 
 
 def api_key():
@@ -158,100 +159,42 @@ def fmt(value, suffix="", digits=2):
     return f"{value:+.{digits}f}{suffix}" if value is not None else "—"
 
 
-def dark_table(rows):
-    if not rows:
-        st.html('<div class="q-empty">当前股票池暂无符合条件的标的</div>')
-        return
-    cols = list(rows[0])
-    template = f"minmax(110px,2fr) repeat({len(cols)-1},minmax(65px,1fr))"
-    head = ''.join('<span>' + escape(str(c)) + '</span>' for c in cols)
-    body = ''.join('<div class="q-row" style="grid-template-columns:' + template + '">' +
-                   ''.join('<span data-label="' + escape(str(k), quote=True) + '">' +
-                           escape(str(v if v is not None else '—')) + '</span>'
-                           for k, v in row.items()) + '</div>' for row in rows)
-    st.html('<div class="q-table"><div class="q-row q-th" style="grid-template-columns:' +
-            template + '">' + head + '</div>' + body + '</div>')
-
-
 def render(catalog, saved_codes):
-    st.html("""<style>
-      .q-wrap{background:#0b111d;color:#e8f0ff;padding:15px;border-radius:16px;}
-      .q-head{font-weight:750;font-size:22px;margin-bottom:4px}.q-sub{color:#93a7c4;font-size:11px}
-      .q-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;margin:12px 0}
-      .q-card{background:#111a29;border:1px solid #253146;border-radius:12px;padding:12px;min-width:0}
-      .q-card small{color:#93a7c4}.q-card strong{display:block;font-size:23px;margin-top:7px}
-      .q-table{background:#0b111d;color:#e8f0ff;border:1px solid #253146;border-radius:13px;padding:5px 12px;margin:5px 0 12px}
-      .q-row{display:grid;gap:7px;border-bottom:1px solid #253146;padding:10px 2px;font-size:12px;align-items:center}
-      .q-row:last-child{border:0}.q-th{color:#93a7c4;font-size:11px}.q-empty{color:#93a7c4;background:#111a29;padding:14px;border-radius:10px}
-      @media(max-width:650px){.q-grid{grid-template-columns:repeat(2,minmax(0,1fr))}.q-head{font-size:17px}.q-card strong{font-size:18px}}
-      @media(max-width:650px){.q-th{display:none}.q-row:not(.q-th){display:grid;grid-template-columns:repeat(2,minmax(0,1fr))!important}
-        .q-row span{min-width:0;overflow-wrap:anywhere}.q-row span:before{content:attr(data-label) ' ';display:block;color:#93a7c4;font-size:9px}}
-    </style><div class="q-wrap"><div class="q-head">A股量化驾驶舱 · 选股 / 盯盘 / 指标</div>
-    <div class="q-sub">公开行情与日 K 驱动 · 统计范围为下方自选池</div></div>""")
-    all_codes = list(dict.fromkeys(tuple(saved_codes) + DEFAULT))
-    if not api_key():
-        st.warning("同花顺 API Key 尚未配置到 Streamlit Secrets；当前使用 ashare-data-lite 行情回退。")
+    from pathlib import Path
+    import quant_ui
+    st.html("<style>" + Path(__file__).with_name("quant_ui.css").read_text(encoding="utf-8") + "</style>")
+    all_codes = list(dict.fromkeys(tuple(saved_codes) + DEFAULT + tuple(catalog)))
     choices = {c: catalog.get(c, c) for c in all_codes}
-    selected = st.multiselect("驾驶舱股票池", all_codes, default=all_codes[:6],
-                              format_func=lambda c: f"{choices[c]} {c}", key="quant_pool")
+    with st.expander("配置股票池与数据源", expanded=False):
+        selected = st.multiselect("驾驶舱股票池", all_codes, default=all_codes[:6],
+                                  format_func=lambda c: f"{choices[c]} {c}", key="quant_pool")
+        st.caption("统计范围为当前所选股票池；未接入的数据在原卡片位置注明。")
+        if not api_key():
+            st.caption("同花顺 Key 未配置，当前使用 ashare-data-lite 回退；在 Streamlit Secrets 配置 HITHINK_FINANCE_API_KEY。")
+    tab = st.radio("驾驶舱视图", ["选股", "盯盘", "指标"], horizontal=True,
+                   key="quant_tab", label_visibility="collapsed")
     if not selected:
-        st.info("选择股票后显示驾驶舱。")
+        st.html('<div class="quant-app">请选择驾驶舱股票池。</div>')
         return
     bars, hist_source = history(tuple(selected), datetime.now(CN).date().isoformat())
-    st.caption("日 K 来源：" + hist_source + "；指标按最近完整日线计算，非盘中 tick。")
-    tab = st.radio("驾驶舱视图", ["选股", "盯盘", "指标"], horizontal=True, key="quant_tab")
-    live_panel(selected, choices, bars, tab)
+    from stock_dashboard import read_stock_backup
+    backup = read_stock_backup()
+    industries = {}
+    sector_names = {x["code"]: x["name"] for x in backup.get("industries", [])}
+    for board, members in backup.get("members", {}).items():
+        for member in members:
+            industries[member["code"]] = sector_names.get(board, "未分类")
+    live_panel(selected, choices, bars, tab, hist_source, industries)
 
 
 @st.fragment(run_every=15)
-def live_panel(selected, names, bars, tab):
+def live_panel(selected, names, bars, tab, hist_source, industries):
+    import quant_ui
     now = datetime.now(CN)
     try:
         current, data_time, source = quotes(tuple(selected))
     except Exception:
         current, data_time, source = {}, "—", "行情不可用"
-    st.caption(f"数据时效（北京）：{data_time} · {source}；当前检查时间 {now:%Y-%m-%d %H:%M:%S}")
     metrics = {c: indicators(bars.get(c, [])) for c in selected}
-    up = sum(1 for c in selected if (current.get(c, {}).get("pct") or 0) > 0)
-    down = sum(1 for c in selected if (current.get(c, {}).get("pct") or 0) < 0)
-    strong = sum(1 for x in metrics.values() if x["分数"] is not None and x["分数"] >= 70)
-    st.html('<div class="q-grid">' +
-            f'<div class="q-card"><small>监测标的</small><strong>{len(selected)}</strong></div>' +
-            f'<div class="q-card"><small>上涨 / 下跌</small><strong>{up} / {down}</strong></div>' +
-            f'<div class="q-card"><small>评分 ≥ 70</small><strong>{strong}</strong></div></div>')
-    if tab == "选股":
-        st.markdown("##### 连续下跌 · 观察反转")
-        falling = sorted((c for c in selected if metrics[c]["涨跌序列"] <= -3),
-                         key=lambda c: metrics[c]["涨跌序列"])
-        dark_table([{"股票": names[c] + " " + c, "连续下跌": -metrics[c]["涨跌序列"],
-                       "20日涨幅": fmt(metrics[c]["20日涨幅"], "%"),
-                       "评分": metrics[c]["分数"]} for c in falling])
-        st.markdown("##### 连续上涨 · 趋势延续")
-        rising = sorted((c for c in selected if metrics[c]["涨跌序列"] >= 3),
-                        key=lambda c: metrics[c]["涨跌序列"], reverse=True)
-        dark_table([{"股票": names[c] + " " + c, "连续上涨": metrics[c]["涨跌序列"],
-                       "20日涨幅": fmt(metrics[c]["20日涨幅"], "%"),
-                       "评分": metrics[c]["分数"]} for c in rising])
-        st.markdown("##### 综合评分 · 当前股票池")
-        ranked = sorted(selected, key=lambda c: metrics[c]["分数"] if metrics[c]["分数"] is not None else -1,
-                        reverse=True)
-        dark_table([{"股票": names[c] + " " + c, "分数": metrics[c]["分数"],
-                    "状态": metrics[c]["状态"]} for c in ranked])
-    elif tab == "盯盘":
-        st.markdown("##### 自选池快照")
-        dark_table([{"股票": names[c] + " " + c,
-                       "现价": current.get(c, {}).get("price"),
-                       "今日涨跌幅": fmt(current.get(c, {}).get("pct"), "%"),
-                       "20日涨幅": fmt(metrics[c]["20日涨幅"], "%"),
-                       "状态": metrics[c]["状态"]} for c in selected])
-        st.caption("公开 REST 不提供分钟 K、tick 或盘中主力资金；此处仅显示源端最新快照。")
-    else:
-        st.markdown("##### 五维指标 · 当前股票池")
-        dark_table([{"股票": names[c] + " " + c,
-                       "趋势 MA20": fmt(metrics[c]["MA20"]),
-                       "量比5/20": fmt(metrics[c]["量比5/20"]),
-                       "RSI14": fmt(metrics[c]["RSI14"]),
-                       "20日涨幅": fmt(metrics[c]["20日涨幅"], "%"),
-                       "连续涨跌": metrics[c]["涨跌序列"],
-                       "评分": metrics[c]["分数"]} for c in selected])
-        st.caption("评分仅为透明的研究排序：MA20、20日涨幅、量比、RSI、连续上涨；缺失任一核心指标时不评分，不构成交易指令。")
+    st.html(quant_ui.page(tab, selected, names, metrics, bars, current, industries,
+                          data_time, source, hist_source, now))
