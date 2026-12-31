@@ -4,6 +4,7 @@ from math import cos, sin, pi
 from collections import Counter
 
 COLORS = ['#55e5d0', '#5ca6ff', '#ffcb24', '#a68afa', '#2bc99a']
+UI_VERSION = 2
 
 
 def e(value):
@@ -100,7 +101,7 @@ def progress_rows(rows):
     return ''.join(f'<div class="hbar"><span>{e(label)}</span><div><i style="width:{max(0,min(100,value))}%;background:{color}"></i></div><b>{display}</b></div>' for label,value,display,color in rows)
 
 
-def selection(selected, names, metrics, bars, current, industries, scan=None):
+def selection(selected, names, metrics, bars, current, industries, scan=None, preview=False):
     usable=[c for c in selected if metrics[c]['分数'] is not None]
     falling=sorted([c for c in selected if metrics[c]['涨跌序列']<=-3],key=lambda c:metrics[c]['涨跌序列'])
     rising=sorted([c for c in selected if metrics[c]['涨跌序列']>=3],key=lambda c:metrics[c]['涨跌序列'],reverse=True)
@@ -120,7 +121,8 @@ def selection(selected, names, metrics, bars, current, industries, scan=None):
     cards=panel(1,'连续下跌 · 超跌反转',table(['标的','连跌','20日涨跌幅','综合分'],rows1),f'命中 {len(falling)} 只')
     cards+=panel(2,'连续上涨 · 趋势延续',table(['标的','连涨','20日涨幅','状态'],rows2),'3日 / 5日 / 10日')
     cards+=panel(3,'综合评分 · 今日 Top 6',table(['标的 / 信号','评分'],rows3),'可用指标简化评分')
-    bottom=panel(4,'五维评分',radar(ranked,metrics,names),'趋势 / 反转 · 可用维度')+panel(5,'选股漏斗','<div class="funnel">'+funnel+'</div>',f'{counts[0]} → {counts[-1]}')+panel(6,'入选行业分布',distribution(chosen[:20],industries),'自动规则候选')
+    funnel_body = empty('正在补齐20/60日历史', '完整过滤和评分完成后显示正式漏斗') if preview else '<div class="funnel">'+funnel+'</div>'
+    bottom=panel(4,'五维评分',radar(ranked,metrics,names),'趋势 / 反转 · 可用维度')+panel(5,'选股漏斗',funnel_body,'待历史补齐' if preview else f'{counts[0]} → {counts[-1]}')+panel(6,'入选行业分布',distribution(chosen[:20],industries),'自动规则候选')
     return '<div class="kpis">'+top+'</div><div class="panels selection">'+cards+'</div><div class="panels bottom">'+bottom+'</div>'
 
 
@@ -172,12 +174,15 @@ def indicator_page():
     return '<div class="kpis">'+top+'</div><div class="dimensions">'+cols+'</div><div class="panels two">'+left+right+'</div>'
 
 
-def page(tab, selected, names, metrics, bars, current, industries, data_time, source, hist_source, now, scan=None):
+def page(tab, selected, names, metrics, bars, current, industries, data_time, source, hist_source, now, scan=None, preview=False):
     header='<div class="quant-top"><div><h1><i></i>A股量化 <em>选股 · 盯盘</em> 驾驶舱</h1><p>同花顺金融数据 API · 行情快照 / 日 K / 可用指标</p></div><div class="quant-badges"><span>'+e(data_time)+'</span><b>'+e(source)+'</b></div></div>'
     freshness='<div class="freshness">数据时效（北京） '+e(data_time)+'<span>检查时间 '+now.strftime('%Y-%m-%d %H:%M:%S')+'</span></div>'
-    body=indicator_page() if tab=='指标' else monitor(selected,names,metrics,bars,current,industries) if tab=='盯盘' else selection(selected,names,metrics,bars,current,industries,scan)
+    body=indicator_page() if tab=='指标' else monitor(selected,names,metrics,bars,current,industries) if tab=='盯盘' else selection(selected,names,metrics,bars,current,industries,scan,preview)
     dates=sorted({b['day'] for rows in bars.values() for b in rows if b.get('day')})
     day=dates[-1] if dates else '暂无'
     scope = f"全市场 {scan['universe']} 只 · 过滤后 {scan['eligible']} 只 · 自动盯盘 {scan['chosen']} 只" if scan else f'规则候选 {len(selected)} 只'
+    if preview:
+        scope = f"10日真实数据预览 · 覆盖 {scan['history']} 只 · 连涨连跌观察 {len(selected)} 只 · 正式过滤未完成"
+        freshness += '<div class="freshness" style="color:#ffcb24">最近10日预览 · 完整历史正在补齐；20/60日指标与正式入选结果尚未就绪</div>'
     footer=f'<footer><span>统计范围：{scope} · 日线截止 {day} · {e(hist_source)} · 不复权</span><span>缺失字段显示 — · 无演示数据</span></footer>'
     return '<div class="quant-app">'+freshness+header+body+footer+'</div>'

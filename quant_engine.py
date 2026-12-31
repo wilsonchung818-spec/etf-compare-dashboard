@@ -9,8 +9,10 @@ import hashlib
 import json
 import tempfile
 import time
+import gzip
 
 CN = timezone(timedelta(hours=8))
+ENGINE_VERSION = 2
 
 
 class DataError(Exception):
@@ -116,17 +118,42 @@ def screen(histories, directory, now, calculate):
             'names': {c: directory[c]['name'] for c in display}}
 
 
+def preview(histories, directory, now, calculate):
+    """预览只展示真实10日序列；不伪造20/60日规则校验和评分。"""
+    latest = max((r['day'] for rows in histories.values() for r in completed_rows(rows, now)), default='')
+    observed = {}
+    for code, original in histories.items():
+        info = directory.get(code)
+        rows = sorted(completed_rows(original, now), key=lambda r: r['day'])
+        if (not info or any(x in info.get('name', '').upper() for x in ('ST', '退')) or
+                len(rows) < 3 or rows[-1]['day'] != latest or not rows[-1].get('volume')):
+            continue
+        m = calculate(rows)
+        if abs(m['涨跌序列']) >= 3:
+            observed[code] = (rows, m)
+    codes = sorted(observed, key=lambda c: (abs(observed[c][1]['涨跌序列']), c), reverse=True)[:20]
+    return {'display': codes, 'monitor': codes, 'metrics': {c: observed[c][1] for c in codes},
+            'bars': {c: observed[c][0] for c in codes}, 'day': latest or '暂无',
+            'names': {c: directory[c]['name'] for c in codes}, 'preview': True,
+            'counts': {'universe': len(directory), 'history': len(histories), 'eligible': 0,
+                       'signals': len(observed), 'scored': 0, 'chosen': len(codes)}}
+
+
 class Engine:
     def __init__(self, key, calculate):
         self.client = Client(key)
         self.calculate = calculate
         self.lock = RLock()
         self.state = {'stage': '正在加载全市场代码与日K', 'result': None,
-                      'quotes': {}, 'quote_time': None, 'error': '', 'interval': 1}
+                      'quotes': {}, 'quote_time': None, 'error': '', 'interval': 1,
+                      'progress': '', 'started': time.time()}
         self.folder = Path(tempfile.gettempdir()) / ('quant-market-' + hashlib.sha256(key.encode()).hexdigest()[:12])
         self.folder.mkdir(exist_ok=True)
         self.histories = {}
         self.directory = {}
+        self.full_ready = False
+        self.last_full_attempt = 0
+        self.restore()
         self.active_until = time.monotonic() + 60
         Thread(target=self.scan_loop, daemon=True).start()
         Thread(target=self.quote_loop, daemon=True).start()
@@ -142,24 +169,68 @@ class Engine:
         with self.lock:
             self.state.update(changes)
 
+    def restore(self):
+        try:
+            with gzip.open(self.folder / 'history-cache.json.gz', 'rt', encoding='utf-8') as f:
+                data = json.load(f)
+            self.histories = data['histories']
+            self.directory = data['directory']
+            self.full_ready = bool(data.get('full_ready'))
+            if self.histories and self.directory:
+                result = (screen if self.full_ready else preview)(self.histories, self.directory,
+                                                                 datetime.now(CN), self.calculate)
+                self.set(result=result, stage='已恢复缓存，正在检查增量')
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+
+    def persist(self):
+        try:
+            target = self.folder / 'history-cache.json.gz'
+            temp = self.folder / 'history-cache.tmp.gz'
+            with gzip.open(temp, 'wt', encoding='utf-8') as f:
+                json.dump({'histories': self.histories, 'directory': self.directory,
+                           'full_ready': self.full_ready}, f, ensure_ascii=False)
+            temp.replace(target)
+        except OSError:
+            pass
+
     def download(self, kind):
-        self.set(stage='首次全市场日K建库，下载中' if kind == 'daily-k' else '更新全市场最近10交易日日K')
+        self.set(stage='补齐完整历史日K' if kind == 'daily-k' else '加载最近10交易日日K',
+                 progress='正在取得下载地址')
         data = self.client.get('/api/dump/market-dumps/' + kind + '/download-url')
         url = data.get('presigned_url', '')
         if urlparse(url).scheme != 'https':
             raise DataError(5001, '下载链接无效')
         target = self.folder / 'daily.parquet'
+        started = time.monotonic()
+        maximum_seconds = 240 if kind == 'daily-k' else 90
+        parquet = None
         try:
             # 签名URL仅保留在内存，不写日志、错误、仓库。
-            with urlopen(url, timeout=90) as response, target.open('wb') as out:
-                while chunk := response.read(1024 * 1024):
+            with urlopen(url, timeout=20) as response, target.open('wb') as out:
+                total = int(response.headers.get('Content-Length', 0)) if hasattr(response, 'headers') else 0
+                received = 0
+                while chunk := response.read(128 * 1024):
                     out.write(chunk)
+                    received += len(chunk)
+                    total_label = f' / {total / 1048576:.1f} MB' if total else ' MB'
+                    self.set(progress=f'已下载 {received / 1048576:.1f}' + total_label +
+                             f' · 用时 {int(time.monotonic()-started)} 秒')
+                    if time.monotonic() - started > maximum_seconds:
+                        raise DataError(5001, '下载超时，保留已有数据，稍后自动重试')
+                if total and received != total:
+                    raise DataError(5001, '下载不完整，稍后自动重试')
             import pyarrow.parquet as pq
             cutoff = int((datetime.now(CN) - timedelta(days=130)).timestamp() * 1000)
             import pyarrow.compute as pc
             updates = {}
-            for batch in pq.ParquetFile(target).iter_batches(batch_size=65536,
+            parquet = pq.ParquetFile(target)
+            processed = 0
+            self.set(stage='解析全市场日K', progress='开始分批解析')
+            for batch in parquet.iter_batches(batch_size=65536,
                     columns=['thscode', 'date_ms', 'close_price', 'volume', 'turnover']):
+                processed += batch.num_rows
+                self.set(progress=f'已解析 {processed:,} / {parquet.metadata.num_rows:,} 行')
                 filtered = batch.filter(pc.greater_equal(batch.column('date_ms'), cutoff))
                 for row in filtered.to_pylist():
                     code = str(row['thscode'])[:6]
@@ -175,9 +246,13 @@ class Engine:
                 self.histories[code] = sorted(merged.values(), key=lambda r: r['day'])[-90:]
         except DataError:
             raise
-        except Exception:
-            raise DataError(5001, '全市场日K下载或解析失败') from None
+        except Exception as exc:
+            # 只记录错误类型，不泄露签名URL或鉴权头。
+            kind_name = type(exc).__name__
+            raise DataError(5001, '日K下载或解析失败（' + kind_name + '），稍后自动重试') from None
         finally:
+            if parquet is not None:
+                parquet.close()
             target.unlink(missing_ok=True)
 
     def scan_once(self):
@@ -193,10 +268,21 @@ class Engine:
                     break
             if not self.directory:
                 raise DataError(3002, '未取得全市场股票目录')
-        self.download('daily-k' if not self.histories else 'daily-k-10d')
+        self.download('daily-k-10d')
+        if not self.full_ready:
+            result = preview(self.histories, self.directory, datetime.now(CN), self.calculate)
+            self.set(result=result, stage='10日预览已就绪，正在补齐完整历史', error='')
+            self.persist()
+            if self.last_full_attempt and time.monotonic() - self.last_full_attempt < 900:
+                self.set(stage='10日预览可用，完整历史等待重试', progress='下载失败后间隔15分钟重试')
+                return
+            self.last_full_attempt = time.monotonic()
+            self.download('daily-k')
+            self.full_ready = True
         self.set(stage='按固定规则扫描全市场')
         result = screen(self.histories, self.directory, datetime.now(CN), self.calculate)
-        self.set(stage='全市场扫描完成', result=result, error='')
+        self.set(stage='全市场扫描完成', result=result, error='', progress='')
+        self.persist()
 
     def scan_loop(self):
         while True:

@@ -10,7 +10,7 @@ import streamlit as st
 
 CN = timezone(timedelta(hours=8))
 API = "https://fuyao.aicubes.cn"
-UI_VERSION = 3
+UI_VERSION = 4
 
 
 def api_key():
@@ -71,13 +71,20 @@ def fmt(value, suffix="", digits=2):
 
 @st.cache_resource(show_spinner=False)
 def market_engine(_key, fingerprint):
-    from quant_engine import Engine
-    return Engine(_key, indicators)
+    import importlib
+    import quant_engine
+    if getattr(quant_engine, 'ENGINE_VERSION', 0) != 2:
+        importlib.reload(quant_engine)
+    return quant_engine.Engine(_key, indicators)
 
 
 def render(catalog=None, saved_codes=None):
     from pathlib import Path
     import hashlib
+    import importlib
+    import quant_ui
+    if getattr(quant_ui, 'UI_VERSION', 0) != 2:
+        importlib.reload(quant_ui)
     st.html("<style>" + Path(__file__).with_name("quant_ui.css").read_text(encoding="utf-8") + "</style>")
     tab = st.radio("驾驶舱视图", ["选股", "盯盘", "指标"], horizontal=True,
                    key="quant_tab", label_visibility="collapsed")
@@ -85,7 +92,7 @@ def render(catalog=None, saved_codes=None):
     if not key:
         st.html('<div class="quant-app"><div class="empty">请在 Streamlit Secrets 配置同花顺 HITHINK_FINANCE_API_KEY，以启动全市场自动扫描。</div></div>')
         return
-    engine = market_engine(key, hashlib.sha256(key.encode()).hexdigest())
+    engine = market_engine(key, hashlib.sha256(key.encode()).hexdigest() + ':progress-v4')
     live_panel(engine, tab)
 
 
@@ -100,7 +107,8 @@ def live_panel(engine, tab):
     if not result:
         message = state['error'] or state['stage']
         st.html('<div class="quant-app"><div class="freshness">源端数据时间：尚未取得有效数据</div><div class="empty">' +
-                escape(message) + '<p>首次自动下载全市场日K并建库，完成后自动显示；无需选择股票。</p></div></div>')
+                escape(message) + '<p>' + escape(state.get('progress', '')) +
+                '</p><p>先加载最近10个交易日真实数据，再补齐历史；无需选择股票。</p></div></div>')
         return
     backup = read_stock_backup()
     industries = {}
@@ -113,10 +121,12 @@ def live_panel(engine, tab):
     html = quant_ui.page(tab, selected, result['names'], result['metrics'], result['bars'],
                          state['quotes'], industries, source_time,
                          '同花顺 · 全市场规则扫描', '同花顺全市场日K', now,
-                         scan=result['counts'])
+                         scan=result['counts'], preview=result.get('preview', False))
     interval = state['interval']
     status = '盘中报价最快1秒检查，当前间隔 ' + str(interval) + ' 秒；日线扫描每5分钟检查更新。'
     error = state.get('error') or state.get('quote_error')
     if error:
         status += ' 保留最近有效结果：' + str(error)
+    if result.get('preview'):
+        status = '10日数据预览：20/60日条件及正式评分尚未完成。' + state['stage'] + ' · ' + state.get('progress', '') + ' ' + status
     st.html(html + '<div class="quant-app"><footer>' + escape(status) + '</footer></div>')
