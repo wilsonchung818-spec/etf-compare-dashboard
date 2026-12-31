@@ -9,6 +9,7 @@ from html import escape
 from pathlib import Path
 from fund_metadata import directory, lookup
 import stock_dashboard
+import quant_dashboard
 from stock_dashboard import render_research, stock_quotes
 
 import pandas as pd  # Streamlit 自带依赖，无需额外安装。
@@ -459,8 +460,8 @@ def quote_time_label(snapshots):
         return "等待行情"
     oldest, newest = min(stamps), max(stamps)
     if oldest == newest:
-        return oldest.strftime("%m-%d %H:%M:%S")
-    return oldest.strftime("%m-%d %H:%M:%S") + " ～ " + newest.strftime("%m-%d %H:%M:%S")
+        return oldest.strftime("%Y-%m-%d %H:%M:%S")
+    return oldest.strftime("%Y-%m-%d %H:%M:%S") + " ～ " + newest.strftime("%Y-%m-%d %H:%M:%S")
 
 
 @st.fragment(run_every=3)
@@ -582,19 +583,22 @@ def main():
     if "pending_visible" in st.session_state:
         st.session_state.etf_visible = st.session_state.pop("pending_visible")
     st.html('<div class="app-heading">股票基金决策分析</div>')
-    page = st.radio("分析页面", ["ETF对比", "个股对比", "资金流入流出", "基本面与新闻"],
+    page = st.radio("分析页面", ["ETF对比", "个股对比", "A股量化驾驶舱", "资金流入流出", "基本面与新闻"],
                     horizontal=True, label_visibility="collapsed")
     etfs = manage_etfs() if page in ("ETF对比", "基本面与新闻") else []
     if page == "ETF对比":
         render_dashboard(etfs)
     elif page == "个股对比":
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 5:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 6:
             importlib.reload(stock_dashboard)
         stock_dashboard.render_stock_compare(market_now(), trend_component(), COLORS)
+    elif page == "A股量化驾驶舱":
+        names = {c: x["name"] for c, x in stock_dashboard.read_stock_backup().get("stocks", {}).items()}
+        quant_dashboard.render(names, st.session_state.get("stock_codes", []))
     elif page == "资金流入流出":
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 5:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) != 6:
             importlib.reload(stock_dashboard)
-        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 5:
+        if getattr(stock_dashboard, "FLOW_DATA_VERSION", 0) == 6:
             stock_dashboard.render_flows()
         else:
             st.info("资金流模块正在更新，请稍后刷新。")

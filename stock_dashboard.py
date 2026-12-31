@@ -13,7 +13,7 @@ import streamlit as st
 from ashare_data import get_stock_history, get_stock_quotes, get_etf_quotes
 
 
-FLOW_DATA_VERSION = 5
+FLOW_DATA_VERSION = 6
 BEIJING = timezone(timedelta(hours=8))
 FLOW_BACKUP = Path(__file__).with_name("flow_fallback.json")
 STOCK_BACKUP = Path(__file__).with_name("stock_directory_fallback.json")
@@ -291,8 +291,8 @@ def render_stock_live(selected, names, period_returns=None):
         quotes = {}
         st.caption("个股报价暂不可用，保留已加载的区间走势。")
     stamps = [s for q in quotes.values() if (s := stock_quote_stamp(q))]
-    window = (min(stamps).strftime("%m-%d %H:%M:%S") + " ～ " +
-              max(stamps).strftime("%m-%d %H:%M:%S")) if stamps else "暂无"
+    window = (min(stamps).strftime("%Y-%m-%d %H:%M:%S") + " ～ " +
+              max(stamps).strftime("%Y-%m-%d %H:%M:%S")) if stamps else "暂无"
     status = "盘中每3秒检查" if market_open(now) else "休市，保留最近报价"
     source = "最新报价时间" if period_returns is not None else "数据时间"
     detail = " · 区间数值按日线计算" if period_returns is not None else ""
@@ -304,7 +304,7 @@ def render_stock_live(selected, names, period_returns=None):
         if period_returns is None:
             pct = ((quote.last / quote.prev_close - 1) * 100
                    if quote and quote.last and quote.prev_close else None)
-            data_time = stamp.strftime("%m-%d %H:%M:%S") if stamp else "—"
+            data_time = stamp.strftime("%Y-%m-%d %H:%M:%S") if stamp else "—"
         else:
             pct, data_time = period_returns.get(code, (None, "—"))
         time_label = "数据截止日" if period_returns is not None else "行情时间(北京)"
@@ -319,6 +319,7 @@ def render_stock_live(selected, names, period_returns=None):
 
 
 def render_stock_compare(now, chart_component, colors):
+    st.caption("数据时效（北京）：个股报价的源端时间见下方表格；日线区间见数据截止日。")
     try:
         catalog = stock_catalog()
     except Exception:
@@ -504,7 +505,8 @@ def stock_tiles(stocks):
 
 @st.fragment(run_every=60)
 def render_flows():
-    st.caption("资金流入流出 · 东方财富板块日资金流公开镜像。正数为净流入，负数为净流出；以标注的数据日期为准。")
+    st.caption("数据时效：行业资金流仅提供交易日期，源端未提供时分秒；下方显示数据日期与北京时间检查时刻。")
+    st.caption("资金流入流出 · 东方财富板块日资金流公开镜像。正数为净流入，负数为净流出。")
     period = st.radio("行业资金区间", ["当日", "5日", "10日", "1个月", "3个月"],
                       horizontal=True)
     fallback = False
@@ -592,6 +594,7 @@ def render_flows():
 
 
 def render_research(selected, stock_quotes_map, etfs, now):
+    st.caption(f"数据检查时间（北京）{now:%Y-%m-%d %H:%M:%S} · 财务数据以各自报告期为准，新闻以发布时间为准。")
     st.caption("基本面先展示可取得的估值快照。新闻为公开检索结果；“当日 / 近10日”按发布日期筛选。")
     try:
         etf_quotes = {q.code: q for q in get_etf_quotes([c for c, _ in etfs])} if etfs else {}
