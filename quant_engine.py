@@ -12,7 +12,7 @@ import time
 import gzip
 
 CN = timezone(timedelta(hours=8))
-ENGINE_VERSION = 2
+ENGINE_VERSION = 3
 
 
 class DataError(Exception):
@@ -35,6 +35,8 @@ class Client:
             if time.time() < self.daily_until:
                 raise DataError(4001, "daily_limited")
             delay = self.next_allowed - time.monotonic()
+            if delay > 3:
+                raise DataError(4001, '接口退避中')
             if delay > 0:
                 time.sleep(delay)
             req = Request('https://fuyao.aicubes.cn' + path + '?' + urlencode(params or {}),
@@ -315,7 +317,7 @@ class Engine:
                             'pct': x.get('price_change_ratio_pct'), 'volume': x.get('volume'),
                             'turnover': x.get('turnover')} for x in items if x.get('ticker')}
                     if rows and data.get('timestamp'):
-                        self.set(quotes=rows, quote_time=data['timestamp'], quote_error='')
+                        self.set(quotes=rows, quote_time=data['timestamp'], quote_error='', quote_source='同花顺行情快照')
                 self.set(interval=self.client.interval)
             except Exception as exc:
                 self.set(quote_error=exc.message if isinstance(exc, DataError) else '报价连接暂不可用',
@@ -323,4 +325,17 @@ class Engine:
             now = datetime.now(CN)
             active = now.weekday() < 5 and ('09:30' <= now.strftime('%H:%M') <= '11:30' or
                                           '13:00' <= now.strftime('%H:%M') <= '15:00')
-            time.sleep(1 if not codes else max(1, self.client.interval) if active else 60)
+            state=self.view()
+            age=(now.timestamp()*1000-(state['quote_time'] or 0))/1000
+            if codes and (not state['quote_time'] or state.get('quote_error') or (active and age>15)):
+                try:
+                    from stock_detail import public_quotes
+                    extra, timestamp=public_quotes(codes)
+                    if extra and timestamp and timestamp>(state['quote_time'] or 0):
+                        self.set(quotes=extra, quote_time=timestamp, quote_source='腾讯财经补充报价', quote_error='')
+                except Exception:
+                    pass
+            self.set(quote_checked=now.strftime('%Y-%m-%d %H:%M:%S'))
+            public_active=self.view().get('quote_source')=='腾讯财经补充报价'
+            self.set(quote_poll=1 if public_active else self.client.interval)
+            time.sleep(1 if not codes else (1 if public_active else max(1,self.client.interval)) if active else 60)

@@ -4,7 +4,7 @@ from math import cos, sin, pi
 from collections import Counter
 
 COLORS = ['#55e5d0', '#5ca6ff', '#ffcb24', '#a68afa', '#2bc99a']
-UI_VERSION = 2
+UI_VERSION = 3
 
 
 def e(value):
@@ -174,9 +174,11 @@ def indicator_page():
     return '<div class="kpis">'+top+'</div><div class="dimensions">'+cols+'</div><div class="panels two">'+left+right+'</div>'
 
 
-def page(tab, selected, names, metrics, bars, current, industries, data_time, source, hist_source, now, scan=None, preview=False):
+def page(tab, selected, names, metrics, bars, current, industries, data_time, source, hist_source, now, scan=None, preview=False, live_status=''):
     header='<div class="quant-top"><div><h1><i></i>A股量化 <em>选股 · 盯盘</em> 驾驶舱</h1><p>同花顺金融数据 API · 行情快照 / 日 K / 可用指标</p></div><div class="quant-badges"><span>'+e(data_time)+'</span><b>'+e(source)+'</b></div></div>'
     freshness='<div class="freshness">数据时效（北京） '+e(data_time)+'<span>检查时间 '+now.strftime('%Y-%m-%d %H:%M:%S')+'</span></div>'
+    if live_status:
+        freshness='<div class="quote-state">'+e(live_status)+'</div>'+freshness
     body=indicator_page() if tab=='指标' else monitor(selected,names,metrics,bars,current,industries) if tab=='盯盘' else selection(selected,names,metrics,bars,current,industries,scan,preview)
     dates=sorted({b['day'] for rows in bars.values() for b in rows if b.get('day')})
     day=dates[-1] if dates else '暂无'

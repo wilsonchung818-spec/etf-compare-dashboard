@@ -10,7 +10,7 @@ import streamlit as st
 
 CN = timezone(timedelta(hours=8))
 API = "https://fuyao.aicubes.cn"
-UI_VERSION = 4
+UI_VERSION = 5
 
 
 def api_key():
@@ -73,7 +73,7 @@ def fmt(value, suffix="", digits=2):
 def market_engine(_key, fingerprint):
     import importlib
     import quant_engine
-    if getattr(quant_engine, 'ENGINE_VERSION', 0) != 2:
+    if getattr(quant_engine, 'ENGINE_VERSION', 0) != 3:
         importlib.reload(quant_engine)
     return quant_engine.Engine(_key, indicators)
 
@@ -83,7 +83,7 @@ def render(catalog=None, saved_codes=None):
     import hashlib
     import importlib
     import quant_ui
-    if getattr(quant_ui, 'UI_VERSION', 0) != 2:
+    if getattr(quant_ui, 'UI_VERSION', 0) != 3:
         importlib.reload(quant_ui)
     st.html("<style>" + Path(__file__).with_name("quant_ui.css").read_text(encoding="utf-8") + "</style>")
     tab = st.radio("驾驶舱视图", ["选股", "盯盘", "指标"], horizontal=True,
@@ -92,8 +92,12 @@ def render(catalog=None, saved_codes=None):
     if not key:
         st.html('<div class="quant-app"><div class="empty">请在 Streamlit Secrets 配置同花顺 HITHINK_FINANCE_API_KEY，以启动全市场自动扫描。</div></div>')
         return
-    engine = market_engine(key, hashlib.sha256(key.encode()).hexdigest() + ':progress-v4')
+    engine = market_engine(key, hashlib.sha256(key.encode()).hexdigest() + ':detail-v5')
     live_panel(engine, tab)
+    if tab == '盯盘':
+        import stock_detail
+        result=engine.view().get('result') or {}
+        stock_detail.render({**(catalog or {}), **result.get('names', {})}, result.get('monitor', []))
 
 
 @st.fragment(run_every=1)
@@ -118,11 +122,14 @@ def live_panel(engine, tab):
             industries[member['code']] = sector_names.get(board, '未分类')
     selected = result['monitor'] if tab == '盯盘' else result['display']
     source_time = stamp(state['quote_time']) or ('日K截止 ' + result['day'] + '（源端无盘中时分秒）')
+    from stock_detail import freshness
+    live_status=freshness(state['quote_time'], now)
     html = quant_ui.page(tab, selected, result['names'], result['metrics'], result['bars'],
                          state['quotes'], industries, source_time,
-                         '同花顺 · 全市场规则扫描', '同花顺全市场日K', now,
-                         scan=result['counts'], preview=result.get('preview', False))
-    interval = state['interval']
+                         state.get('quote_source', '同花顺 · 全市场规则扫描'), '同花顺全市场日K', now,
+                         scan=result['counts'], preview=result.get('preview', False),
+                         live_status=live_status)
+    interval = state.get('quote_poll',state['interval'])
     status = '盘中报价最快1秒检查，当前间隔 ' + str(interval) + ' 秒；日线扫描每5分钟检查更新。'
     error = state.get('error') or state.get('quote_error')
     if error:
