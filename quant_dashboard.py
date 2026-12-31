@@ -10,7 +10,7 @@ import streamlit as st
 
 CN = timezone(timedelta(hours=8))
 API = "https://fuyao.aicubes.cn"
-UI_VERSION = 6
+UI_VERSION = 7
 
 
 def api_key():
@@ -96,7 +96,7 @@ def render(catalog=None, saved_codes=None):
     live_panel(engine, tab)
     if tab == '盯盘':
         import stock_detail
-        if getattr(stock_detail, 'DETAIL_VERSION', 0) != 2:
+        if getattr(stock_detail, 'DETAIL_VERSION', 0) != 3:
             importlib.reload(stock_detail)
         result=engine.view().get('result') or {}
         stock_detail.render({**(catalog or {}), **result.get('names', {})}, result.get('monitor', []))

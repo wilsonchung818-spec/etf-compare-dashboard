@@ -593,7 +593,7 @@ def main():
             importlib.reload(stock_dashboard)
         stock_dashboard.render_stock_compare(market_now(), trend_component(), COLORS)
     elif page == "A股量化驾驶舱":
-        if getattr(quant_dashboard, "UI_VERSION", 0) != 6:
+        if getattr(quant_dashboard, "UI_VERSION", 0) != 7:
             importlib.reload(quant_dashboard)
         names = {c: x["name"] for c, x in stock_dashboard.read_stock_backup().get("stocks", {}).items()}
         quant_dashboard.render(names, st.session_state.get("stock_codes", []))

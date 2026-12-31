@@ -9,7 +9,7 @@ import time
 import streamlit as st
 
 CN = timezone(timedelta(hours=8))
-DETAIL_VERSION = 2
+DETAIL_VERSION = 3
 
 
 def symbol(code):
@@ -234,6 +234,72 @@ def overlay_quote(payload, quote, historical=False):
     return {**payload,'points':points+[point]}
 
 
+def comparison_data(payloads, quotes, period):
+    """多股从共同可用起点比较；分时相对各自当日昨收。缺点不补零。"""
+    historical=period not in ('分时','五日')
+    records={c: (p if historical else p['points']) for c,p in payloads.items()}
+    records={c:r for c,r in records.items() if r}
+    start=max((r[0]['time'] for r in records.values()), default='') if len(records)>1 else ''
+    if period=='分时' and records:
+        latest_day=max(r[-1]['time'][:10] for r in records.values())
+        records={c:[x for x in r if x['time'][:10]==latest_day] for c,r in records.items()}
+    series={}; summary={}
+    for c,rows in records.items():
+        rows=[r for r in rows if r['time']>=start]
+        field='close' if historical else 'price'
+        if not rows:
+            continue
+        base=payloads[c].get('prev') if period=='分时' else rows[0][field]
+        # 对应昨收缺失时，仅当报价交易日一致才采用报价昨收。
+        if period=='分时' and not base:
+            q=quotes.get(c,{})
+            if q.get('stamp','')[:10]==rows[-1]['time'][:10]:
+                base=q.get('prev')
+        if not base or base<=0:
+            summary[c]={'pct':None,'start':rows[0]['time'],'end':rows[-1]['time'],'price':rows[-1][field]}
+            continue
+        values={r['time']:(r[field]/base-1)*100 for r in rows}
+        series[c]=values
+        summary[c]={'pct':values[rows[-1]['time']],'start':rows[0]['time'],
+                    'end':rows[-1]['time'],'price':rows[-1][field]}
+    return series,summary
+
+
+def comparison_option(series,names,period):
+    dates=sorted({t for values in series.values() for t in values})
+    first=next(iter(series.values()))
+    dummy=[{'time':t,'close':first.get(t),'volume':None} for t in dates]
+    result=option(dummy,True,period)
+    colors=['#f2f6ff','#55e5d0','#5ca6ff','#ffcb24','#a68afa','#ff727a','#6fd6ff','#a6df86']
+    result['series']=[{'name':f'{names.get(c,c)} {c}','type':'line',
+                       'data':[values.get(t) for t in dates],'showSymbol':False,'connectNulls':False,
+                       'lineStyle':{'width':2,'color':colors[i%len(colors)]},
+                       'itemStyle':{'color':colors[i%len(colors)]},'emphasis':{'disabled':True}}
+                      for i,(c,values) in enumerate(series.items())]
+    result['legend']['data']=[r['name'] for r in result['series']]
+    result['legend']['type']='scroll'
+    result['legend']['pageTextStyle']={'color':'#fff'}
+    result['xAxis']=result['xAxis'][:1]
+    # 分时日期标签需要保留时分，不沿用日线的月日标签。
+    result['xAxis'][0]['data']=[t[11:16] if period=='分时' else
+                              t[5:10]+'\n'+t[11:16] if period=='五日' else
+                              t if period in ('三年','五年','十年') else t[5:10] for t in dates]
+    result['axisPointer']={'type':'cross'}
+    result['grid']={'left':70,'right':20,'top':48,'bottom':48}
+    values=[v for data in series.values() for v in data.values()]
+    lo,hi=min(values),max(values)
+    pad=max((hi-lo)*.1,.1)
+    step=max(.01,round((hi-lo+2*pad)/4,2))
+    minimum=math.floor((lo-pad)/step)*step; maximum=math.ceil((hi+pad)/step)*step
+    result['yAxis']=result['yAxis'][:1]
+    result['yAxis'][0].update(min=round(minimum,2),max=round(maximum,2),interval=step,
+                            name='累计涨跌幅（%）',nameTextStyle={'color':'#f2f6ff'},
+                            axisLabel={'show':True,'color':'#f2f6ff','fontSize':11,
+                                       'formatter':'{value}%','textBorderWidth':0})
+    result.pop('graphic',None)
+    return result
+
+
 def render(names, candidates):
     codes=list(dict.fromkeys(list(candidates)+list(names)))
     if not codes:
@@ -242,38 +308,72 @@ def render(names, candidates):
     st.markdown('##### 个股行情')
     code=st.selectbox('打开个股',codes,format_func=lambda c:f'{names.get(c,c)} {c}',
                       key='detail_code',filter_mode='fuzzy',placeholder='输入名称或代码')
+    if 'detail_compare' in st.session_state:
+        st.session_state['detail_compare']=[c for c in st.session_state['detail_compare'] if c!=code and c in codes]
+    extra=st.multiselect('新增个股对比',[c for c in codes if c!=code],
+                         format_func=lambda c:f'{names.get(c,c)} {c}',
+                         placeholder='搜索名称或代码，可增加多只；点击 × 取消',
+                         max_selections=7,key='detail_compare')
     if st.session_state.get('detail_period') not in PERIODS:
         st.session_state['detail_period']='分时'
     period=st.radio('行情周期',PERIODS,horizontal=True,key='detail_period')
-    chart_panel(code,period)
+    chart_panel(code,period,tuple(extra),names)
 
 
 @st.fragment(run_every=1)
-def chart_panel(code,period):
+def chart_panel(code,period,extra=(),names=None):
+    names=names or {}
+    codes=tuple(dict.fromkeys((code,)+tuple(extra)))
     now=datetime.now(CN)
-    q={}
+    q={}; quotes={}
     try:
-        quotes,ts=detail_quote(code)
+        quotes,ts=detail_quotes(codes)
         now=datetime.now(CN)
         q=quotes.get(code,{})
         st.caption(f'报价时间（北京）{datetime.fromtimestamp(ts/1000,CN):%Y-%m-%d %H:%M:%S} · {freshness(ts,now)} · 页面检查 {now:%H:%M:%S}')
-        if q:
+        if q and len(codes)==1:
             st.caption(f'现价 {q["price"]:.2f}　涨跌幅 {q["pct"]:+.2f}% · 腾讯财经报价')
     except Exception:
         st.caption('报价暂不可用；下方保留可取得的曲线数据。')
+    payloads={}; failed=[]
+    daily_line=period not in ('分时','五日')
+    for current in codes:
+        try:
+            raw=daily(current,period) if daily_line else minutes(current,period=='五日')
+            payloads[current]=overlay_quote(raw,quotes.get(current,{}),daily_line)
+        except Exception:
+            failed.append(current)
+    if failed:
+        st.warning('暂未取得曲线：'+'、'.join(failed)+'；其他股票继续显示。')
+    if not payloads:
+        return
     try:
         daily_line=period not in ('分时','五日')
+        payload=payloads.get(code) or next(iter(payloads.values()))
         if daily_line:
-            payload=daily(code,period)
             source='腾讯财经历史日线 · 不复权 · 每日收盘折线'
             last=payload[-1]['time']
         else:
-            payload=minutes(code,period=='五日')
             source=payload['source']+' · 1分钟采样'
             last=payload['points'][-1]['time']
         st.caption('曲线截止 '+last+' · '+source)
-        plotted=overlay_quote(payload,q,daily_line)
-        st.echarts_chart(option(plotted,daily_line,period),height=400,key='detail_chart_'+code+'_'+period)
+        series,summary=comparison_data(payloads,quotes,period)
+        if len(codes)>1:
+            if series:
+                st.echarts_chart(comparison_option(series,names,period),height=400,
+                                 key='detail_chart_compare_'+'_'.join(codes)+'_'+period)
+            else:
+                st.info('暂无可计算的共同对比区间或有效昨收价。')
+        else:
+            st.echarts_chart(option(payload,daily_line,period),height=400,key='detail_chart_'+code+'_'+period)
+        table=[]
+        for c in codes:
+            s=summary.get(c,{})
+            table.append({'股票':f'{names.get(c,c)} {c}',
+                          f'{period}涨跌幅':f'{s["pct"]:+.2f}%' if s.get('pct') is not None else '—',
+                          '区间起点':s.get('start','—'),'数据截止':s.get('end','—')})
+        st.dataframe(table,hide_index=True,width='stretch')
+        st.caption('分时涨跌幅相对当日昨收；其他周期相对所示区间首个有效价格。多股采用共同可用起点，缺失日期留空。')
         if not daily_line:
             st.caption('白线末端叠加同日最新报价；黄线为累计成交均价，五日视图逐日重置。分钟采样仍有自身更新间隔，缺失均价不补造。')
         else:
@@ -285,3 +385,8 @@ def chart_panel(code,period):
 @st.cache_data(ttl=1,show_spinner=False)
 def detail_quote(code):
     return public_quotes((code,))
+
+
+@st.cache_data(ttl=1,show_spinner=False)
+def detail_quotes(codes):
+    return public_quotes(codes)
