@@ -36,7 +36,7 @@ def kpi(title, value, note, cls=''):
 
 def table(headers, rows, css=''):
     if not rows:
-        return empty('当前股票池暂无符合条件的标的', '按最近完整日线计算')
+        return empty('本轮扫描暂无符合条件的标的', '按最近完整日线计算')
     return '<div class="table-wrap"><table class="qt ' + css + '"><thead><tr>' + ''.join(
         '<th>' + h + '</th>' for h in headers) + '</tr></thead><tbody>' + ''.join(
         '<tr>' + ''.join('<td>' + str(x) + '</td>' for x in row) + '</tr>' for row in rows) + '</tbody></table></div>'
@@ -100,27 +100,27 @@ def progress_rows(rows):
     return ''.join(f'<div class="hbar"><span>{e(label)}</span><div><i style="width:{max(0,min(100,value))}%;background:{color}"></i></div><b>{display}</b></div>' for label,value,display,color in rows)
 
 
-def selection(selected, names, metrics, bars, current, industries):
+def selection(selected, names, metrics, bars, current, industries, scan=None):
     usable=[c for c in selected if metrics[c]['分数'] is not None]
     falling=sorted([c for c in selected if metrics[c]['涨跌序列']<=-3],key=lambda c:metrics[c]['涨跌序列'])
     rising=sorted([c for c in selected if metrics[c]['涨跌序列']>=3],key=lambda c:metrics[c]['涨跌序列'],reverse=True)
     ranked=sorted(usable,key=lambda c:metrics[c]['分数'],reverse=True)
-    chosen=[c for c in ranked if metrics[c]['分数']>=70]
+    chosen=[c for c in ranked if metrics[c]['分数']>=60]
     valid=[x for x in current.values() if x.get('pct') is not None]
     up=sum(x['pct']>0 for x in valid); down=sum(x['pct']<0 for x in valid)
-    top=kpi('上证指数','—','指数行情尚未接入')+kpi('创业板指','—','指数行情尚未接入')+kpi('涨跌家数 · 当前池',f'{up} / {down}',f'有效报价 {len(valid)} 只')+kpi('涨停 / 跌停','— / —','待接入全市场涨跌停池')+kpi('市场情绪温度','—','待接入全市场统计')
+    top=kpi('上证指数','—','指数行情尚未接入')+kpi('创业板指','—','指数行情尚未接入')+kpi('盯盘报价 · 涨 / 跌',f'{up} / {down}',f'有效报价 {len(valid)} 只')+kpi('涨停 / 跌停','— / —','待接入全市场涨跌停池')+kpi('市场情绪温度','—','待接入全市场统计')
     rows1=[[stock(c,names),f'<strong class="streak">{-metrics[c]["涨跌序列"]}<small>天</small></strong>',pct(metrics[c]['20日涨幅']),val(metrics[c]['分数'])] for c in falling[:6]]
     rows2=[[stock(c,names),f'<strong class="streak">{metrics[c]["涨跌序列"]}<small>日</small></strong>',pct(metrics[c]['20日涨幅']),'<span class="teal">延续</span>'] for c in rising[:6]]
     rows3=[]
     for i,c in enumerate(ranked[:6]):
         score=metrics[c]['分数']
         rows3.append([f'<small class="rank">{i+1:02}</small>'+stock(c,names)+f'<small class="signal">{e(industries.get(c,"未分类"))} · {metrics[c]["涨跌序列"]} 日序列</small>',f'<b>{score:.1f}</b><div class="score-bar"><i style="width:{score}%"></i></div>'])
-    counts=[len(selected),len(usable),len(set(falling+rising)),len(chosen),len(chosen[:20])]
-    funnel=''.join(f'<div class="funnel-row" style="width:{100-i*8}%;background:rgba(85,229,208,{.06+i*.055})"><span>{label}</span><b>{n}</b></div>' for i,(label,n) in enumerate(zip(['当前股票池','日线与量能完整','连涨连跌信号触发','评分 ≥ 70','最终入选（最多20）'],counts)))
+    counts=([scan[k] for k in ('universe','eligible','signals','scored','chosen')] if scan else [len(selected),len(usable),len(set(falling+rising)),len(chosen),len(chosen[:20])])
+    funnel=''.join(f'<div class="funnel-row" style="width:{100-i*8}%;background:rgba(85,229,208,{.06+i*.055})"><span>{label}</span><b>{n}</b></div>' for i,(label,n) in enumerate(zip(['全市场标的','非ST / 满60日 / 日均成交额≥1亿','规则信号触发','评分 ≥ 60','自动盯盘（最多20）'],counts)))
     cards=panel(1,'连续下跌 · 超跌反转',table(['标的','连跌','20日涨跌幅','综合分'],rows1),f'命中 {len(falling)} 只')
     cards+=panel(2,'连续上涨 · 趋势延续',table(['标的','连涨','20日涨幅','状态'],rows2),'3日 / 5日 / 10日')
     cards+=panel(3,'综合评分 · 今日 Top 6',table(['标的 / 信号','评分'],rows3),'可用指标简化评分')
-    bottom=panel(4,'五维评分',radar(ranked,metrics,names),'趋势 / 反转 · 可用维度')+panel(5,'选股漏斗','<div class="funnel">'+funnel+'</div>',f'{len(selected)} → {len(chosen[:20])}')+panel(6,'入选行业分布',distribution(chosen[:20],industries),'当前股票池')
+    bottom=panel(4,'五维评分',radar(ranked,metrics,names),'趋势 / 反转 · 可用维度')+panel(5,'选股漏斗','<div class="funnel">'+funnel+'</div>',f'{counts[0]} → {counts[-1]}')+panel(6,'入选行业分布',distribution(chosen[:20],industries),'自动规则候选')
     return '<div class="kpis">'+top+'</div><div class="panels selection">'+cards+'</div><div class="panels bottom">'+bottom+'</div>'
 
 
@@ -136,11 +136,11 @@ def monitor(selected,names,metrics,bars,current,industries):
             alerts.append((c,f'{-m["涨跌序列"]} 日连续下跌', '观察反转 · 日线条件','teal'))
         if m['涨跌序列'] >= 3:
             alerts.append((c,f'{m["涨跌序列"]} 日连续上涨', '关注趋势 · 日线条件','red'))
-    top=kpi('监控标的',str(len(selected)),'当前驾驶舱股票池')+kpi('当前条件命中',str(len(alerts)),'快照条件 / 日线条件')+kpi('组合仓位','—','未连接持仓数据')+kpi('组合浮盈','—','未连接持仓成本')+kpi('情绪温度','—','全市场数据暂缺')
+    top=kpi('监控标的',str(len(selected)),'全市场规则自动生成')+kpi('当前条件命中',str(len(alerts)),'快照条件 / 日线条件')+kpi('组合仓位','—','未连接持仓数据')+kpi('组合浮盈','—','未连接持仓成本')+kpi('情绪温度','—','全市场数据暂缺')
     al=''.join(f'<div class="alert-row"><small>观察</small><div>{stock(c,names)}<span> · {text}</span><p class="{cls}">→ {action}</p></div></div>' for c,text,action,cls in alerts[:6]) or empty('当前未触发观察条件')
     watch=table(['标的','现价','今日','20日形态'],[[stock(c,names),val(current.get(c,{}).get('price')),pct(current.get(c,{}).get('pct')),spark(bars.get(c,[]), '#ff646b' if (current.get(c,{}).get('pct') or 0)>0 else '#55e5d0')] for c in selected[:8]])
     emotion=gauge()+'<div class="mini-stats"><span>涨停 <b>—</b></span><span>炸板 <b>—</b></span><span>晋级率 <b>—</b></span></div>'+empty('连板天梯待接入','暂不以自选池推算全市场')
-    mid=panel(1,'实时观察',al,'每15秒检查 · 当前条件')+panel(2,'自选池',watch,'现价 / 今日 / 20日形态')+panel(3,'情绪 · 天梯',emotion,'全市场数据待接入')
+    mid=panel(1,'实时观察',al,'最快1秒检查 · 自动退避')+panel(2,'自动盯盘池',watch,'现价 / 今日 / 20日形态')+panel(3,'情绪 · 天梯',emotion,'全市场数据待接入')
     by_sector={}
     for c in selected:
         score=metrics[c]['分数']
@@ -153,10 +153,10 @@ def monitor(selected,names,metrics,bars,current,industries):
 
 DIMENSIONS=[
  ('趋势动量', [('均线多头排列','MA5 > 10 > 20 > 60','日K · 待扩展'),('20日涨幅','以20条日线首末价计算','已计算'),('相对强度 RS','20日跑赢沪深300','待接入基准'),('距52周新高','距年内最高价','历史窗口不足'),('ADX(14)','趋势有效性','待扩展')]),
- ('量能资金', [('量比','当前量 / 同时段均量','分钟数据暂缺'),('均量比','5日 / 20日均量','已计算'),('换手率','成交股数 / 流通股本','股本数据暂缺'),('量价背离','价格与成交量同向性','待扩展'),('成交额门槛','20日均额 > 1亿','待扩展')]),
+ ('量能资金', [('量比','当前量 / 同时段均量','分钟数据暂缺'),('均量比','5日 / 20日均量','已计算'),('换手率','成交股数 / 流通股本','股本数据暂缺'),('量价背离','价格与成交量同向性','待扩展'),('成交额门槛','20日均额 ≥ 1亿','已自动过滤')]),
  ('超跌反转', [('连跌天数','按收盘价逐日比较','已计算'),('累计跌幅','20条日线首末价','已计算'),('BIAS20','距MA20偏离','快照价与MA20'),('RSI(14) / KDJ','14日涨跌幅简单均值RSI','RSI已计算'),('MACD底背离','新低价与DIF背离','待扩展')]),
  ('情绪资金', [('涨停 / 炸板 / 连板','全市场池与晋级率','待接入'),('龙虎榜净买','净买额 / 市值','待接入'),('人气榜排名','较昨日排名变化','待接入'),('个股异动','日内异动次数','待接入'),('板块热度','当前池行业评分均值','池内统计')]),
- ('质量估值', [('PE / PB分位','5年历史分位','待接入'),('ROE / 增速','财报期与同比增速','待接入'),('股息率 / 现金流','披露期现金流','待接入'),('市值区间','50–500亿','待接入'),('硬性剔除','ST / 次新 / 停牌','尚未实施全市场过滤')])]
+ ('质量估值', [('PE / PB分位','5年历史分位','待接入'),('ROE / 增速','财报期与同比增速','待接入'),('股息率 / 现金流','披露期现金流','待接入'),('市值区间','50–500亿','待接入'),('硬性剔除','ST / 次新 / 停牌','ST / 上市与日线不足60日 / 无最新日线已剔除')])]
 
 
 def indicator_page():
@@ -172,11 +172,12 @@ def indicator_page():
     return '<div class="kpis">'+top+'</div><div class="dimensions">'+cols+'</div><div class="panels two">'+left+right+'</div>'
 
 
-def page(tab, selected, names, metrics, bars, current, industries, data_time, source, hist_source, now):
+def page(tab, selected, names, metrics, bars, current, industries, data_time, source, hist_source, now, scan=None):
     header='<div class="quant-top"><div><h1><i></i>A股量化 <em>选股 · 盯盘</em> 驾驶舱</h1><p>同花顺金融数据 API · 行情快照 / 日 K / 可用指标</p></div><div class="quant-badges"><span>'+e(data_time)+'</span><b>'+e(source)+'</b></div></div>'
     freshness='<div class="freshness">数据时效（北京） '+e(data_time)+'<span>检查时间 '+now.strftime('%Y-%m-%d %H:%M:%S')+'</span></div>'
-    body=indicator_page() if tab=='指标' else monitor(selected,names,metrics,bars,current,industries) if tab=='盯盘' else selection(selected,names,metrics,bars,current,industries)
+    body=indicator_page() if tab=='指标' else monitor(selected,names,metrics,bars,current,industries) if tab=='盯盘' else selection(selected,names,metrics,bars,current,industries,scan)
     dates=sorted({b['day'] for rows in bars.values() for b in rows if b.get('day')})
     day=dates[-1] if dates else '暂无'
-    footer=f'<footer><span>统计范围：当前股票池 {len(selected)} 只 · 日线截止 {day} · {e(hist_source)} · 不复权</span><span>缺失字段显示 — · 无演示数据</span></footer>'
+    scope = f"全市场 {scan['universe']} 只 · 过滤后 {scan['eligible']} 只 · 自动盯盘 {scan['chosen']} 只" if scan else f'规则候选 {len(selected)} 只'
+    footer=f'<footer><span>统计范围：{scope} · 日线截止 {day} · {e(hist_source)} · 不复权</span><span>缺失字段显示 — · 无演示数据</span></footer>'
     return '<div class="quant-app">'+freshness+header+body+footer+'</div>'
