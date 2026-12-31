@@ -5,9 +5,11 @@ from urllib.parse import urlencode
 import json
 import re
 import math
+import time
 import streamlit as st
 
 CN = timezone(timedelta(hours=8))
+DETAIL_VERSION = 2
 
 
 def symbol(code):
@@ -79,9 +81,14 @@ def parse_tencent(data, code, five=False):
     return {'points': points, 'prev': prev, 'source': '腾讯财经公开分时', 'resolution': '1分钟'}
 
 
-@st.cache_data(ttl=3, show_spinner=False)
+@st.cache_resource(show_spinner=False)
+def minute_health():
+    return {}
+
+
+@st.cache_data(ttl=1, show_spinner=False)
 def minutes(code, five=False):
-    if not five:
+    if not five and time.monotonic() >= minute_health().get(code,0):
         try:
             data = json.loads(read('https://push2his.eastmoney.com/api/qt/stock/trends2/get', {
                 'secid': ('1.' if code.startswith('6') else '0.')+code,
@@ -96,7 +103,7 @@ def minutes(code, five=False):
                 return {'points':points,'prev':num(data.get('preClose')),
                         'source':'东方财富公开分时','resolution':'1分钟'}
         except Exception:
-            pass
+            minute_health()[code]=time.monotonic()+60
     path='day/query' if five else 'minute/query'
     result = parse_tencent(json.loads(read('https://web.ifzq.gtimg.cn/appstock/app/'+path, {'code':symbol(code)})), code, five)
     if not result['points']:
@@ -104,52 +111,91 @@ def minutes(code, five=False):
     return result
 
 
-@st.cache_data(ttl=60, show_spinner=False)
-def daily(code):
-    data=json.loads(read('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get',
-                         {'param':symbol(code)+',day,,,100,'}))['data'][symbol(code)]
-    rows=[]
-    for f in data.get('day') or []:
-        if len(f)>=6 and all(num(x) is not None for x in f[1:6]):
-            rows.append({'time':f[0], 'open':float(f[1]), 'close':float(f[2]),
-                         'high':float(f[3]), 'low':float(f[4]), 'volume':float(f[5])})
-    if not rows:
-        raise ValueError('未取得日K')
-    return rows
+PERIODS = ['分时','五日','日','一个月','三个月','六个月','一年','三年','五年','十年']
 
 
-def option(payload, candle=False):
-    rows=payload if candle else payload['points']
+def month_before(day, months):
+    import calendar
+    y, m = divmod(day.year * 12 + day.month - 1 - months, 12)
+    return day.replace(year=y, month=m+1, day=min(day.day, calendar.monthrange(y,m+1)[1]))
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def history_window(code, start, end):
+    # 每段不超过两年，避免腾讯单次640条上限造成长周期截断。
+    first=datetime.strptime(start,'%Y-%m-%d').date()
+    last=datetime.strptime(end,'%Y-%m-%d').date()
+    current=first; all_rows={}
+    while current<=last:
+        stop=min(last,current+timedelta(days=700))
+        data=json.loads(read('https://web.ifzq.gtimg.cn/appstock/app/fqkline/get',
+                             {'param':f'{symbol(code)},day,{current},{stop},640,'}))['data'][symbol(code)]
+        for f in data.get('day') or []:
+            if len(f)>=6 and all(num(x) is not None for x in f[1:6]) and start<=f[0]<=end:
+                all_rows[f[0]]={'time':f[0], 'close':float(f[2]), 'volume':float(f[5])}
+        current=stop+timedelta(days=1)
+    if not all_rows:
+        raise ValueError('未取得历史日线')
+    return [all_rows[k] for k in sorted(all_rows)]
+
+
+def daily(code, period='日'):
+    end=datetime.now(CN).date()
+    months={'一个月':1,'三个月':3,'六个月':6,'一年':12,'三年':36,'五年':60,'十年':120}.get(period,5)
+    rows=history_window(code,month_before(end,months).isoformat(),end.isoformat())
+    return rows[-60:] if period=='日' else rows
+
+
+def option(payload, daily_line=False, period='分时'):
+    rows=payload if daily_line else payload['points']
     series=[]
-    if candle:
-        series.append({'name':'日K','type':'candlestick',
-                       'data':[[r['open'],r['close'],r['low'],r['high']] for r in rows],
-                       'itemStyle':{'color':'#ff646b','color0':'#55e5d0','borderColor':'#ff646b','borderColor0':'#55e5d0'}})
-    else:
-        for field,name,color in [('price','成交价格','#e7f1ff'),('average','成交均价','#ffcb24')]:
-            series.append({'name':name,'type':'line','data':[r[field] for r in rows],
-                           'showSymbol':False,'connectNulls':False,
-                           'lineStyle':{'width':1.8,'color':color},'itemStyle':{'color':color},
-                           'emphasis':{'disabled':True}})
+    fields=[('close','收盘价','#f2f6ff')] if daily_line else [('price','成交价格','#f2f6ff'),('average','成交均价','#ffcb24')]
+    for field,name,color in fields:
+        series.append({'name':name,'type':'line','data':[r[field] for r in rows],
+                       'showSymbol':False,'connectNulls':False,
+                       'lineStyle':{'width':2,'color':color},'itemStyle':{'color':color},
+                       'emphasis':{'disabled':True}})
     series.append({'name':'成交量（手）','type':'bar','xAxisIndex':1,'yAxisIndex':1,
                    'data':[r['volume'] for r in rows],'itemStyle':{'color':'#397eaa'}})
     times=[r['time'] for r in rows]
+    years=period in ('三年','五年','十年')
+    if daily_line:
+        labels=[t if years else t[5:10] for t in times]
+    elif period=='五日':
+        labels=[t[5:10]+'\n'+t[11:16] for t in times]
+    else:
+        labels=[t[11:16] for t in times]
+    # 价格轴预先生成固定两位小数刻度，避免默认长小数及文字描边。
+    prices=[v for line in series if line['type']=='line' for v in line['data'] if v is not None]
+    low,high=(min(prices),max(prices)) if prices else (0,1)
+    padding=max((high-low)*.12,high*.002,.02)
+    step=max(.01,round((high-low+2*padding)/4,2))
+    minimum=math.floor((low-padding)/step)*step
+    maximum=math.ceil((high+padding)/step)*step
+    ticks=[round(minimum+i*step,2) for i in range(int(round((maximum-minimum)/step))+1)]
+    clean={'color':'#f2f6ff','fontFamily':'Arial, Microsoft YaHei, sans-serif','fontSize':11,
+           'textBorderWidth':0,'textShadowBlur':0,'hideOverlap':True}
     result={'animation':False,'backgroundColor':'#0b111d',
-            'textStyle':{'color':'#90a2bc'},'legend':{'data':[s['name'] for s in series[:2 if not candle else 1]],'top':4,'textStyle':{'color':'#90a2bc'}},
-            'tooltip':{'trigger':'axis','confine':True,'axisPointer':{'type':'cross'}},
+            'textStyle':clean,'legend':{'data':[s['name'] for s in series[:-1]],'top':4,'textStyle':clean},
+            'tooltip':{'trigger':'axis','confine':True,'axisPointer':{'type':'cross'},
+                       'backgroundColor':'#142137','borderColor':'#30415b','textStyle':{'color':'#fff'}},
             'axisPointer':{'link':[{'xAxisIndex':'all'}]},
-            'grid':[{'left':62,'right':18,'top':36,'height':'61%'},
-                    {'left':62,'right':18,'top':'77%','height':'14%'}],
-            'xAxis':[{'type':'category','data':times,'axisLabel':{'hideOverlap':True,'fontSize':9},
-                      'axisLine':{'lineStyle':{'color':'#30415b'}}}],
-            'yAxis':[{'type':'value','scale':True,'axisLabel':{'formatter':'{value}','fontSize':10},
+            'grid':[{'left':64,'right':20,'top':40,'height':'59%'},
+                    {'left':64,'right':20,'top':'79%','height':'13%'}],
+            'xAxis':[{'type':'category','data':labels,'boundaryGap':False,
+                      'axisLabel':{**clean,'interval':max(0,math.ceil(len(rows)/5)-1),'margin':14},
+                      'axisLine':{'lineStyle':{'color':'#30415b'}},'axisTick':{'show':False}}],
+            'yAxis':[{'type':'value','min':round(minimum,2),'max':round(maximum,2),'interval':step,
+                      'axisLabel':{'show':False},'axisLine':{'show':False},'axisTick':{'show':False},
                       'splitLine':{'lineStyle':{'color':'#213049','type':'dashed'}}},
-                     {'type':'value','gridIndex':1,'splitNumber':2,'axisLabel':{'fontSize':9},'splitLine':{'show':False}}],
+                     {'type':'value','gridIndex':1,'splitNumber':2,'axisLabel':{**clean,'fontSize':10},
+                      'splitLine':{'show':False}}],
             'series':series}
-    result['xAxis'].append({'type':'category','gridIndex':1,'data':times,'axisLabel':{'show':False}})
-    if not candle and payload.get('prev'):
-        series[0]['markLine']={'symbol':'none','silent':True,'label':{'formatter':'昨收'},
-                              'lineStyle':{'color':'#6c809a','type':'dashed'},'data':[{'yAxis':payload['prev']}]}
+    result['xAxis'].append({'type':'category','gridIndex':1,'data':labels,'axisLabel':{'show':False}})
+    # 原生ECharts graphic坐标锚定网格，显示无描边的价格刻度。
+    result['graphic']=[{'type':'text','left':6,'top':f'{10+(maximum-value)/(maximum-minimum or 1)*59:.2f}%',
+                        'silent':True,'style':{'text':f'{value:.2f}','fill':'#f2f6ff',
+                        'font':'11px Arial','textAlign':'right','textVerticalAlign':'middle'}} for value in ticks]
     return result
 
 
@@ -165,23 +211,50 @@ def freshness(timestamp, now=None):
     return ('盘中 · 报价距当前 '+str(age)+' 秒') if age<=30 else ('行情可能延迟 · 距当前 '+str(age)+' 秒')
 
 
+def overlay_quote(payload, quote, historical=False):
+    """仅叠加同一交易日的真实最新价，不延伸缺失的均价与成交量。"""
+    if not quote.get('stamp') or not quote.get('price'):
+        return payload
+    ts=datetime.fromisoformat(quote['stamp'])
+    day=ts.date().isoformat()
+    if historical:
+        if payload and payload[-1]['time']==day:
+            return payload[:-1]+[{**payload[-1],'close':quote['price']}]
+        return payload
+    points=payload['points']
+    clock=ts.strftime('%H:%M')
+    if (not points or points[-1]['time'][:10]!=day or
+            not ('09:30'<=clock<='11:30' or '13:00'<=clock<='15:00')):
+        return payload
+    last=datetime.fromisoformat(points[-1]['time']).replace(tzinfo=CN)
+    if ts<=last:
+        return payload
+    point={'time':ts.strftime('%Y-%m-%d %H:%M:%S'),'price':quote['price'],
+           'average':None,'volume':None}
+    return {**payload,'points':points+[point]}
+
+
 def render(names, candidates):
     codes=list(dict.fromkeys(list(candidates)+list(names)))
     if not codes:
         st.info('暂未取得股票目录。')
         return
-    st.markdown('##### 个股行情详情')
+    st.markdown('##### 个股行情')
     code=st.selectbox('打开个股',codes,format_func=lambda c:f'{names.get(c,c)} {c}',
                       key='detail_code',filter_mode='fuzzy',placeholder='输入名称或代码')
-    period=st.radio('行情周期',['分时','日K','5日','10日','3个月'],horizontal=True,key='detail_period')
+    if st.session_state.get('detail_period') not in PERIODS:
+        st.session_state['detail_period']='分时'
+    period=st.radio('行情周期',PERIODS,horizontal=True,key='detail_period')
     chart_panel(code,period)
 
 
 @st.fragment(run_every=1)
 def chart_panel(code,period):
     now=datetime.now(CN)
+    q={}
     try:
         quotes,ts=detail_quote(code)
+        now=datetime.now(CN)
         q=quotes.get(code,{})
         st.caption(f'报价时间（北京）{datetime.fromtimestamp(ts/1000,CN):%Y-%m-%d %H:%M:%S} · {freshness(ts,now)} · 页面检查 {now:%H:%M:%S}')
         if q:
@@ -189,18 +262,22 @@ def chart_panel(code,period):
     except Exception:
         st.caption('报价暂不可用；下方保留可取得的曲线数据。')
     try:
-        candle=period in ('日K','10日','3个月')
-        if candle:
-            payload=daily(code)[-{'日K':60,'10日':10,'3个月':60}[period]:]
-            source='腾讯财经日K · 不复权'
-            last=payload[-1]['time']+'（日K日期，不是秒级报价）'
+        daily_line=period not in ('分时','五日')
+        if daily_line:
+            payload=daily(code,period)
+            source='腾讯财经历史日线 · 不复权 · 每日收盘折线'
+            last=payload[-1]['time']
         else:
-            payload=minutes(code,period=='5日')
+            payload=minutes(code,period=='五日')
             source=payload['source']+' · 1分钟采样'
             last=payload['points'][-1]['time']
         st.caption('曲线截止 '+last+' · '+source)
-        st.echarts_chart(option(payload,candle),height=390,key='detail_chart_'+code+'_'+period)
-        st.caption('黄线为当日累计成交均价（成交额÷成交股数），5日视图逐日重置。曲线为分钟采样，最新报价可快于曲线；均价缺失时留空。' if not candle else '区间按最近交易日取数；日K与分钟曲线具有不同更新频率。')
+        plotted=overlay_quote(payload,q,daily_line)
+        st.echarts_chart(option(plotted,daily_line,period),height=400,key='detail_chart_'+code+'_'+period)
+        if not daily_line:
+            st.caption('白线末端叠加同日最新报价；黄线为累计成交均价，五日视图逐日重置。分钟采样仍有自身更新间隔，缺失均价不补造。')
+        else:
+            st.caption(f'实际覆盖 {payload[0]["time"]} 至 {payload[-1]["time"]}，共 {len(payload)} 个交易日；上市较晚或源端缺失时显示实际可得范围。')
     except Exception:
         st.warning('该股票曲线暂不可用，稍后自动重试。')
 
