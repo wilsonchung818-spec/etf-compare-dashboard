@@ -2,14 +2,61 @@
 from datetime import datetime, timezone, timedelta
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
 import json
 import re
 import math
 import time
+import logging
+from pathlib import Path
+import tempfile
+import os
 import streamlit as st
 
 CN = timezone(timedelta(hours=8))
-DETAIL_VERSION = 3
+DETAIL_VERSION = 4
+LOG = logging.getLogger(__name__)
+
+
+def failure_reason(exc):
+    if isinstance(exc,HTTPError):
+        return 'HTTP '+str(exc.code)
+    if isinstance(exc,URLError):
+        return '连接错误/'+type(exc.reason).__name__
+    return type(exc).__name__
+
+
+def refresh_bucket():
+    now=datetime.now(CN)
+    active=now.weekday()<5 and ('09:30'<=now.strftime('%H:%M')<='11:30' or '13:00'<=now.strftime('%H:%M')<='15:00')
+    return int(time.time()/(1 if active else 300))
+
+
+def curve_file(code,five):
+    folder=Path(tempfile.gettempdir())/'stock-detail-curves-v4'
+    folder.mkdir(exist_ok=True)
+    return folder/f'{code}_{int(five)}.json'
+
+
+def save_curve(code,five,payload):
+    try:
+        target=curve_file(code,five)
+        with tempfile.NamedTemporaryFile(mode='w',encoding='utf8',dir=target.parent,delete=False) as out:
+            json.dump(payload,out,ensure_ascii=False)
+            temporary=out.name
+        os.replace(temporary,target)
+    except OSError:
+        pass
+
+
+def saved_curve(code,five):
+    try:
+        payload=json.loads(curve_file(code,five).read_text(encoding='utf8'))
+        if payload.get('points'):
+            return {**payload,'stale':True}
+    except (OSError,ValueError,TypeError):
+        pass
+    return None
 
 
 def symbol(code):
@@ -53,10 +100,14 @@ def public_quotes(codes):
 
 def parse_tencent(data, code, five=False):
     obj = data['data'][symbol(code)]
-    blocks = obj.get('data', []) if five else [obj.get('data') or {}]
+    raw_blocks=obj.get('data') or []
+    blocks=raw_blocks if isinstance(raw_blocks,list) else [raw_blocks]
+    blocks=[b for b in blocks if isinstance(b,dict)]
+    if not five and blocks:
+        blocks=[max(blocks,key=lambda b:str(b.get('date','')))]
     points = []
     for block in sorted(blocks, key=lambda x: x.get('date','')):
-        day = str(block.get('date',''))
+        day = str(block.get('date','')).replace('-','')
         if not re.fullmatch(r'\d{8}',day):
             continue
         day = f'{day[:4]}-{day[4:6]}-{day[6:]}'
@@ -86,9 +137,14 @@ def minute_health():
     return {}
 
 
-@st.cache_data(ttl=1, show_spinner=False)
 def minutes(code, five=False):
-    if not five and time.monotonic() >= minute_health().get(code,0):
+    return _minutes_cached(code,five,refresh_bucket())
+
+
+@st.cache_data(ttl=600, max_entries=32, show_spinner=False)
+def _minutes_cached(code, five, bucket):
+    errors=[]
+    if not five and time.monotonic() >= minute_health().get(('eastmoney',code),0):
         try:
             data = json.loads(read('https://push2his.eastmoney.com/api/qt/stock/trends2/get', {
                 'secid': ('1.' if code.startswith('6') else '0.')+code,
@@ -100,15 +156,37 @@ def minutes(code, five=False):
                 if len(f)>=8 and num(f[2]) and re.fullmatch(r'\d{4}-\d{2}-\d{2} \d{2}:\d{2}',f[0]):
                     points.append({'time':f[0], 'price':num(f[2]), 'average':num(f[7]), 'volume':num(f[5])})
             if points:
-                return {'points':points,'prev':num(data.get('preClose')),
+                result={'points':points,'prev':num(data.get('preClose')),
                         'source':'东方财富公开分时','resolution':'1分钟'}
-        except Exception:
-            minute_health()[code]=time.monotonic()+60
-    path='day/query' if five else 'minute/query'
-    result = parse_tencent(json.loads(read('https://web.ifzq.gtimg.cn/appstock/app/'+path, {'code':symbol(code)})), code, five)
-    if not result['points']:
-        raise ValueError('未取得有效分钟数据')
-    return result
+                save_curve(code,five,result)
+                return result
+            raise ValueError('empty')
+        except Exception as exc:
+            errors.append('东方财富:'+failure_reason(exc))
+            minute_health()[('eastmoney',code)]=time.monotonic()+60
+    paths=['day/query'] if five else ['minute/query','day/query']
+    for host in ['web.ifzq.gtimg.cn','ifzq.gtimg.cn']:
+        for path in paths:
+            key=(host,path,code)
+            if time.monotonic()<minute_health().get(key,0):
+                continue
+            try:
+                payload=json.loads(read('https://'+host+'/appstock/app/'+path,{'code':symbol(code)}))
+                result=parse_tencent(payload,code,five)
+                if not result['points']:
+                    raise ValueError('empty')
+                result['source']='腾讯财经分时'+('（备用接口）' if path=='day/query' and not five else '')
+                save_curve(code,five,result)
+                return result
+            except Exception as exc:
+                errors.append(host+'/'+path+':'+failure_reason(exc))
+                minute_health()[key]=time.monotonic()+60
+    cached=saved_curve(code,five)
+    reason='；'.join(errors) or '数据源暂处于重试冷却期'
+    LOG.warning('minute_curve_unavailable code=%s five=%s reason=%s',code,five,reason)
+    if cached:
+        return {**cached,'note':'在线请求失败，显示最近保存曲线。'+reason}
+    raise ValueError('分时源均未返回有效数据：'+reason)
 
 
 PERIODS = ['分时','五日','日','一个月','三个月','六个月','一年','三年','五年','十年']
@@ -326,6 +404,10 @@ def chart_panel(code,period,extra=(),names=None):
     codes=tuple(dict.fromkeys((code,)+tuple(extra)))
     now=datetime.now(CN)
     q={}; quotes={}
+    if st.button('重新获取行情',key='detail_retry'):
+        _minutes_cached.clear()
+        _detail_quotes_cached.clear()
+        minute_health().clear()
     try:
         quotes,ts=detail_quotes(codes)
         now=datetime.now(CN)
@@ -335,16 +417,23 @@ def chart_panel(code,period,extra=(),names=None):
             st.caption(f'现价 {q["price"]:.2f}　涨跌幅 {q["pct"]:+.2f}% · 腾讯财经报价')
     except Exception:
         st.caption('报价暂不可用；下方保留可取得的曲线数据。')
-    payloads={}; failed=[]
+    payloads={}; failed={}
     daily_line=period not in ('分时','五日')
     for current in codes:
         try:
             raw=daily(current,period) if daily_line else minutes(current,period=='五日')
+            if not daily_line and raw.get('stale'):
+                st.warning(f'{current} 在线分时请求失败，保留最近曲线（截止 {raw["points"][-1]["time"]}）。')
             payloads[current]=overlay_quote(raw,quotes.get(current,{}),daily_line)
-        except Exception:
-            failed.append(current)
+        except Exception as exc:
+            failed[current]=str(exc) if isinstance(exc,ValueError) else type(exc).__name__
+            LOG.warning('detail_curve_failed code=%s period=%s reason=%s',current,period,failed[current])
     if failed:
-        st.warning('暂未取得曲线：'+'、'.join(failed)+'；其他股票继续显示。')
+        st.warning('曲线暂不可用：'+'、'.join(failed)+('；其他股票继续显示。' if payloads else '；最新报价仍显示在上方。'))
+        with st.expander('查看行情源状态'):
+            for current,reason in failed.items():
+                st.caption(current+'：'+reason)
+            st.caption('可点击“重新获取行情”立即重试。请求失败不会使用日线或虚构点冒充分时。')
     if not payloads:
         return
     try:
@@ -387,6 +476,10 @@ def detail_quote(code):
     return public_quotes((code,))
 
 
-@st.cache_data(ttl=1,show_spinner=False)
 def detail_quotes(codes):
+    return _detail_quotes_cached(codes,refresh_bucket())
+
+
+@st.cache_data(ttl=600,max_entries=64,show_spinner=False)
+def _detail_quotes_cached(codes,bucket):
     return public_quotes(codes)
