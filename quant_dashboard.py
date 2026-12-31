@@ -10,7 +10,7 @@ import streamlit as st
 
 CN = timezone(timedelta(hours=8))
 API = "https://fuyao.aicubes.cn"
-UI_VERSION = 7
+UI_VERSION = 8
 
 
 def api_key():
@@ -86,20 +86,21 @@ def render(catalog=None, saved_codes=None):
     if getattr(quant_ui, 'UI_VERSION', 0) != 3:
         importlib.reload(quant_ui)
     st.html("<style>" + Path(__file__).with_name("quant_ui.css").read_text(encoding="utf-8") + "</style>")
-    tab = st.radio("驾驶舱视图", ["选股", "盯盘", "指标"], horizontal=True,
+    tab = st.radio("驾驶舱视图", ["选股", "盯盘", "个股行情", "指标"], horizontal=True,
                    key="quant_tab", label_visibility="collapsed")
+    if tab == '个股行情':
+        import stock_detail
+        if getattr(stock_detail, 'DETAIL_VERSION', 0) != 3:
+            importlib.reload(stock_detail)
+        st.html('<div class="quant-app"></div>')
+        stock_detail.render(catalog or {}, saved_codes or [])
+        return
     key = api_key()
     if not key:
         st.html('<div class="quant-app"><div class="empty">请在 Streamlit Secrets 配置同花顺 HITHINK_FINANCE_API_KEY，以启动全市场自动扫描。</div></div>')
         return
     engine = market_engine(key, hashlib.sha256(key.encode()).hexdigest() + ':detail-v5')
     live_panel(engine, tab)
-    if tab == '盯盘':
-        import stock_detail
-        if getattr(stock_detail, 'DETAIL_VERSION', 0) != 3:
-            importlib.reload(stock_detail)
-        result=engine.view().get('result') or {}
-        stock_detail.render({**(catalog or {}), **result.get('names', {})}, result.get('monitor', []))
 
 
 @st.fragment(run_every=1)
