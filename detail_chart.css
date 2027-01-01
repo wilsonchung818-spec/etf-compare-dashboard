@@ -1,0 +1,11 @@
+.quote-chart{width:100%;box-sizing:border-box;background:#fff;border:1px solid #e7edf5;border-radius:14px;padding:12px 8px 4px;color:#50627b;font-family:Arial,"Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;overflow:hidden}
+.quote-top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 5px}
+.quote-stats{display:flex;flex-wrap:wrap;gap:8px 16px;font-size:13px;line-height:1.6}
+.quote-stats strong{font-weight:600}.quote-stamp{font-size:10px;color:#8a98ab;margin:4px 5px 0;min-height:15px}
+.quote-plot{height:480px;width:100%;position:relative}
+.quote-svg{display:block;width:100%;height:100%;cursor:crosshair;touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.quote-expand{width:28px;height:27px;flex-shrink:0;border:1px solid #e3e9f1;border-radius:7px;background:#fff;color:#72849b;cursor:pointer;font-size:18px;line-height:1}
+.quote-chart:fullscreen,.quote-chart.expanded{display:flex;flex-direction:column;padding:14px;background:white;border:0;border-radius:0}
+.quote-chart.expanded{position:fixed;inset:0;z-index:999999}
+.quote-chart:fullscreen .quote-plot,.quote-chart.expanded .quote-plot{height:auto;flex:1;min-height:250px}
+@media(max-width:600px){.quote-chart{padding:10px 4px 3px;border-radius:12px}.quote-plot{height:450px}.quote-stats{font-size:12px;gap:5px 10px}.quote-stamp{font-size:9px}.quote-chart:fullscreen,.quote-chart.expanded{padding:8px}}

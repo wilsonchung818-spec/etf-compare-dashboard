@@ -14,7 +14,7 @@ import os
 import streamlit as st
 
 CN = timezone(timedelta(hours=8))
-DETAIL_VERSION = 5
+DETAIL_VERSION = 6
 LOG = logging.getLogger(__name__)
 
 
@@ -378,6 +378,28 @@ def comparison_option(series,names,period):
     return result
 
 
+@st.cache_resource(show_spinner=False)
+def detail_chart_component():
+    folder=Path(__file__).resolve().parent
+    return st.components.v2.component(
+        'stock_detail_fine_chart',
+        html='<div class="quote-chart"><div class="quote-top"><div class="quote-stats"></div>'
+             '<button class="quote-expand" type="button" aria-label="全屏查看行情" title="全屏">⛶</button></div>'
+             '<div class="quote-stamp"></div><div class="quote-plot">'
+             '<svg class="quote-svg" role="img" aria-label="价格、成交均价与成交量联动图"></svg></div></div>',
+        css=(folder/'detail_chart.css').read_text(encoding='utf8'),
+        js=(folder/'detail_chart.js').read_text(encoding='utf8'))
+
+
+def fine_chart_data(payload,historical,code,period):
+    rows=([{'time':r['time'],'price':r['close'],'average':None,'volume':r.get('volume')}
+           for r in payload] if historical else payload['points'])
+    base=payload.get('prev') if not historical and period=='分时' else None
+    if not base and rows:
+        base=rows[0]['price']
+    return {'rows':rows,'base':base,'period':period,'identity':code+'_'+period}
+
+
 def render(names, candidates):
     codes=list(dict.fromkeys(list(candidates)+list(names)))
     if not codes:
@@ -454,7 +476,8 @@ def chart_panel(code,period,extra=(),names=None):
             else:
                 st.info('暂无可计算的共同对比区间或有效昨收价。')
         else:
-            st.echarts_chart(option(payload,daily_line,period),height=400,key='detail_chart_'+code+'_'+period)
+            detail_chart_component()(data=fine_chart_data(payload,daily_line,code,period),
+                                     key='detail_fine_'+code+'_'+period)
         table=[]
         for c in codes:
             s=summary.get(c,{})
